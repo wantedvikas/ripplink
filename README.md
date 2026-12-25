@@ -20,6 +20,8 @@ Point a phone camera at the photo and the link pops up, ready to open.
 - **No server.** The photo never leaves your device. Hiding and reading both happen in the browser.
 - **Up to 61 bytes.** That's a full link like `https://github.com/wantedvikas/ripplink?from=poster`, or a short note.
 
+[Why it's different](#why-ripplink-is-different) · [Can it replace a QR code?](#can-it-replace-a-qr-code)
+
 ## Try it
 
 1. Open the **[live demo](https://wantedvikas.github.io/ripplink/)** on a laptop. It already has a sample photo with a link inside.
@@ -122,9 +124,48 @@ The idea, yes. This exact thing, as far as I could find, no.
 
 - **[StegaStamp](https://arxiv.org/abs/1904.05343)** (Tancik, Mildenhall and Ng, CVPR 2020) hides hyperlinks in printed photos and reads them with a camera. It uses trained neural networks for hiding, finding and reading, and carries 100 bits, which is 56 bits after error correction (about 7 characters, [code](https://github.com/tancik/StegaStamp)). It is built to survive printing and real-world light, which Ripplink hasn't been tested on.
 - **[Digimarc Barcode](https://barcodeguide.seagullscientific.com/Content/DigimarcBarcode.htm)** is a commercial invisible watermark printed across product packaging. Phones read it with the Digimarc app. It carries product codes, not your own link.
-- **[TrustMark](https://opensource.contentauthenticity.org/docs/sdk-repos/trustmark/js/)** (Content Authenticity Initiative) is an open-source neural watermark. Its JavaScript version only reads; hiding needs Python.
+- **[TrustMark](https://opensource.contentauthenticity.org/docs/sdk-repos/trustmark/js/)** (Adobe, Content Authenticity Initiative) is an open-source neural watermark with 100 raw bits, 40–75 of them data depending on the error-correction mode ([config](https://opensource.contentauthenticity.org/docs/trustmark/python/CONFIG)). Its JavaScript version only reads; hiding needs Python or Rust.
 
-What Ripplink adds: hiding and reading both run in a plain browser, there's no neural network, a full 61-byte link fits, and a phone camera reads it from a screen in about a second.
+## Why Ripplink is different
+
+| | QR code | StegaStamp | Digimarc | TrustMark | **Ripplink** |
+|---|---|---|---|---|---|
+| Can you see it? | Yes, a black-and-white square | No | No | No | **No** |
+| How it works | Printed pattern | Trained neural networks | Commercial, closed | Trained neural networks | **Plain signal processing, no neural network** |
+| What it carries | Up to 2,953 bytes | 56 bits after error correction (about 7 characters) | Product codes | 40–75 bits after error correction | **61 bytes (488 bits), a full link** |
+| Hide a message | Any QR generator | Python | Digimarc's own tools | Python or Rust | **In the browser** |
+| Read it | Any camera app | Python | Digimarc app | Browser (read only) | **In the browser** |
+| Install anything? | No | Yes | Yes | Yes, to hide | **No** |
+| Open source | The standard is open | Yes | No | Yes | **Yes, MIT** |
+
+What that means in practice:
+
+1. **No AI model.** StegaStamp and TrustMark need a trained network (and the weights to download). Ripplink is an FFT, a grid tracker and Reed–Solomon, in one 28 KB file. You can read every line of it, and it runs on any phone browser.
+2. **A full link fits.** 61 bytes holds a real URL like `https://github.com/wantedvikas/ripplink?from=poster`. StegaStamp holds about 7 characters, so a link has to be a short ID that a server looks up.
+3. **Nothing to install, both ways.** Hiding and reading are two web pages. The photo never leaves your device.
+4. **Fast.** An iPhone read it from a screen in 0.8 s in our test.
+5. **Honest about where it stops.** StegaStamp is built and tested for printed photos in real-world light. Ripplink has only been tested on screens so far. See [Limits](#limits).
+
+## Can it replace a QR code?
+
+In some places, yes, today. In others, not yet.
+
+A QR code works because every camera knows how to read it. But it costs you a black square in the middle of your design, and it says "scan me" louder than the picture itself. Ripplink hides the link inside the picture, so the picture stays clean, and there's no corner or marker to find: the message repeats about 18 times across a 1080 × 1920 photo, and the reader adds up whatever it sees.
+
+**Where it can replace a QR code now:**
+
+- **Photos on a screen.** A product photo on a shop's TV, a slide in a talk, a photo on a laptop or tablet. Show it, and anyone with the reader page open gets the link.
+- **Images you share as PNG.** A wedding invite photo with the RSVP link inside, a portfolio photo with your site inside, a menu photo with the order page inside.
+- **Anywhere a QR square would spoil the picture.** Thumbnails, digital posters, art, profile photos.
+
+**Where QR still wins:**
+
+- **Camera apps read QR codes on their own.** For Ripplink you first open the reader page. If a camera app or a browser built the reader in, it would work like QR, but that's not the case today.
+- **Print and distance.** QR works on paper and from far away. Ripplink hasn't been tested on print yet.
+- **Heavy compression.** QR survives a WhatsApp photo. Ripplink doesn't; share the PNG.
+- **More data.** QR holds up to 2,953 bytes. Ripplink holds 61.
+
+So Ripplink isn't a drop-in QR killer yet. It's a step towards photos that carry their own link without showing a square, in a form anyone can run and check.
 
 ## Run it locally
 
