@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- Draws docs/hero.png: the sample photo, the same photo with a link inside, and the hidden ripple made 12x louder.
+     Open it through a local server (python3 serve.py), then take a 1600x800 screenshot. -->
+<html><head><meta charset="utf-8"><style>html,body{margin:0;background:#0e0e10}canvas{display:block}</style></head>
+<body><canvas id="c" width="1600" height="800"></canvas>
+<script type="module">
+import { embed } from '../core.js';
+const img = new Image(); img.src = '../samples/vikas.jpg'; await new Promise(r => (img.onload = r));
+const W = 1080, H = Math.round(W * img.naturalHeight / img.naturalWidth), t = document.createElement('canvas'); t.width = W; t.height = H;
+const tx = t.getContext('2d'); tx.drawImage(img, 0, 0, W, H);
+const src = tx.getImageData(0, 0, W, H), out = embed(src.data, W, H, 'https://github.com/wantedvikas/ripplink');
+let se = 0; for (let i = 0; i < out.length; i += 4) for (let k = 0; k < 3; k++) se += (out[i + k] - src.data[i + k]) ** 2;
+const psnr = 10 * Math.log10(65025 / (se / (out.length / 4 * 3)));
+const diff = new Uint8ClampedArray(out.length);
+for (let i = 0; i < out.length; i += 4) { for (let k = 0; k < 3; k++) diff[i + k] = 128 + (out[i + k] - src.data[i + k]) * 12; diff[i + 3] = 255; }
+const c = document.getElementById('c').getContext('2d'), pw = 460, ph = 575, top = 110, gap = 50, x0 = (1600 - 3 * pw - 2 * gap) / 2;
+const ch = Math.round(1080 * ph / pw), cy = Math.round((H - ch) / 2);   // middle crop
+[[src.data, 'Original'], [out, `With a link inside · PSNR ${psnr.toFixed(1)} dB`], [diff, 'The hidden ripple, 12x louder']].forEach(([px, label], i) => {
+  const p = document.createElement('canvas'); p.width = W; p.height = H; p.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(px), W, H), 0, 0);
+  const x = x0 + i * (pw + gap);
+  c.save(); c.beginPath(); c.roundRect(x, top, pw, ph, 14); c.clip(); c.drawImage(p, 0, cy, W, ch, x, top, pw, ph); c.restore();
+  c.fillStyle = '#ececef'; c.font = '600 22px system-ui, -apple-system, sans-serif'; c.textAlign = 'center'; c.fillText(label, x + pw / 2, top + ph + 44);
+});
+c.fillStyle = '#ececef'; c.font = '700 40px system-ui, -apple-system, sans-serif'; c.textAlign = 'center';
+c.fillText('Left: the photo. Middle: the same photo with a link inside.', 800, 70);
+document.title = 'ready';
+</script></body></html>

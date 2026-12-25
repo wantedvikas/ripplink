@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ripplink: hide a link inside a photo</title>
+<meta name="description" content="Hide a link inside a photo that looks unchanged. A phone camera reads it back in the browser. No app, no AI model, no server.">
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, sans-serif; background: #0e0e10; color: #ececef; display: flex; gap: 28px; padding: 24px; flex-wrap: wrap; align-items: flex-start; }
+  #side { width: 340px; display: flex; flex-direction: column; gap: 14px; }
+  h1 { font-size: 21px; margin: 0; letter-spacing: -.01em; }
+  .note { color: #9a9aa4; margin: 0; font-size: 13px; }
+  label { font-size: 13px; color: #b8b8c2; display: flex; justify-content: space-between; }
+  textarea { width: 100%; box-sizing: border-box; background: #18181c; color: #fff; border: 1px solid #2b2b33; border-radius: 10px; padding: 10px; font: 14px ui-monospace, Menlo, monospace; resize: vertical; }
+  input[type=range] { width: 100%; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { background: #f2f2f4; color: #111; border: 0; border-radius: 10px; padding: 10px 14px; font: 600 14px system-ui, sans-serif; cursor: pointer; }
+  button.ghost { background: #232329; color: #ececef; }
+  button:disabled { opacity: .45; cursor: default; }
+  #status { font-size: 13px; color: #c9c9d2; min-height: 40px; white-space: pre-line; }
+  #status b { color: #7ee0a1; font-weight: 600; }
+  #stage canvas { display: block; border-radius: 4px; }
+  details { font-size: 13px; color: #9a9aa4; }
+  details > div { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+  a { color: #a9c7ff; }
+</style>
+</head>
+<body>
+<div id="side">
+  <h1>Ripplink</h1>
+  <p class="note">Hide a link inside a photo. The photo looks the same, and a phone camera on the <a href="read.html">reader</a> reads the link back from the screen.</p>
+  <label>Message <span id="count"></span></label>
+  <textarea id="msg" rows="3">https://github.com/wantedvikas/ripplink</textarea>
+  <div class="row">
+    <button class="ghost" id="pick">Use another photo</button>
+    <input type="file" id="file" accept="image/*" hidden>
+    <button id="go">Hide message</button>
+  </div>
+  <details>
+    <summary>Settings</summary>
+    <div>
+      <label>Strength <span id="sv"></span></label>
+      <input type="range" id="strength" min="1" max="6" step="0.5" value="3">
+      <label>Cell size (px)
+        <select id="cell"><option>8</option><option>10</option><option selected>12</option></select>
+      </label>
+    </div>
+  </details>
+  <div class="row">
+    <button class="ghost" id="hold" disabled>Hold: original</button>
+    <button class="ghost" id="ripple" disabled>Show the ripple x12</button>
+    <button class="ghost" id="save" disabled>Download PNG</button>
+    <button id="big" disabled>Show big for the phone</button>
+  </div>
+  <div id="status">Loading photo…</div>
+  <div id="phone" style="display:none;gap:12px;align-items:center;background:#18181c;border-radius:12px;padding:12px">
+    <canvas id="qr"></canvas>
+    <p class="note" style="color:#c9c9d2">Scan this with your phone camera to open the reader, then point it at the photo.<span id="certnote"> If Safari says the connection is not private: Show Details, then visit this website.</span><br><span id="purl" style="font:11px ui-monospace,monospace;color:#9a9aa4;word-break:break-all"></span></p>
+  </div>
+</div>
+<div id="stage"><canvas id="cv"></canvas></div>
+<p class="note" id="foot" style="width:100%">Made by Vikas Ghodke, <a href="https://x.com/vikasfrontend">@vikasfrontend</a> · <a href="https://github.com/wantedvikas/ripplink">source on GitHub</a></p>
+<div id="full" style="display:none;position:fixed;inset:0;background:#000;z-index:9;align-items:center;justify-content:center;cursor:zoom-out"><img id="fullimg" style="height:100vh;width:auto;max-width:100vw;object-fit:contain"><span style="position:fixed;top:12px;left:50%;transform:translateX(-50%);color:#777;font-size:12px">Click or Esc to close</span></div>
+
+<script type="module">
+import { embed, MAX_BYTES } from './core.js?v=4';
+const $ = id => document.getElementById(id), cv = $('cv'), cx = cv.getContext('2d', { willReadFrequently: true });
+const W = 1080;
+let src = null, out = null, H = 0, view = 'out';
+
+function show(which) {
+  view = which;
+  if (!src) return;
+  if (which === 'src' || !out) cx.putImageData(src, 0, 0);
+  else if (which === 'out') cx.putImageData(new ImageData(out, W, H), 0, 0);
+  else {                                                       // the difference, made 12 times louder
+    const d = new Uint8ClampedArray(out.length);
+    for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) d[i + k] = 128 + (out[i + k] - src.data[i + k]) * 12;
+    for (let i = 3; i < d.length; i += 4) d[i] = 255;
+    cx.putImageData(new ImageData(d, W, H), 0, 0);
+  }
+}
+async function load(url) {
+  const img = new Image(); img.src = url;
+  await new Promise((ok, bad) => { img.onload = ok; img.onerror = bad; });
+  H = Math.round((W * img.naturalHeight) / img.naturalWidth);
+  cv.width = W; cv.height = H;
+  cv.style.width = W / devicePixelRatio + 'px';                // one photo pixel = one screen pixel
+  cx.drawImage(img, 0, 0, W, H);
+  src = cx.getImageData(0, 0, W, H); out = null;
+  for (const b of ['hold', 'ripple', 'save', 'big']) $(b).disabled = true;
+  $('status').textContent = `Photo ready, ${W} x ${H}.`;
+}
+function count() {
+  const n = new TextEncoder().encode($('msg').value).length;
+  $('count').textContent = `${n} / ${MAX_BYTES} bytes`; $('count').style.color = n > MAX_BYTES ? '#ff8a8a' : '';
+  $('go').disabled = !n || n > MAX_BYTES;
+}
+$('msg').oninput = count; count();
+$('sv').textContent = $('strength').value; $('strength').oninput = () => ($('sv').textContent = $('strength').value);
+$('pick').onclick = () => $('file').click();
+$('file').onchange = () => { const f = $('file').files[0]; if (f) load(URL.createObjectURL(f)); };
+$('go').onclick = () => {
+  const t0 = performance.now();
+  out = embed(src.data, W, H, $('msg').value, { strength: +$('strength').value, P: +$('cell').value });
+  let se = 0; for (let i = 0; i < out.length; i += 4) for (let k = 0; k < 3; k++) se += (out[i + k] - src.data[i + k]) ** 2;
+  const psnr = 10 * Math.log10((255 * 255) / (se / ((out.length / 4) * 3)));
+  show('out');
+  for (const b of ['hold', 'ripple', 'save', 'big']) $(b).disabled = false;
+  $('status').textContent = `Hidden in ${Math.round(performance.now() - t0)} ms. Difference from the original: PSNR ${psnr.toFixed(1)} dB.\nChecking it reads back…`;
+  const wk = new Worker(new URL('./worker.js?v=4', import.meta.url), { type: 'module' });
+  wk.onmessage = ({ data }) => { wk.terminate();
+    $('status').innerHTML = $('status').innerHTML.replace('Checking it reads back…', data.text === $('msg').value ? `<b>Reads back right</b> (${data.ms} ms). Now open the reader on your phone and point it at this photo.` : `Did not read back (${JSON.stringify(data.info)}). Try more strength.`); };
+  wk.postMessage({ id: 1, buf: out.slice().buffer, W, H, opts: {} });
+};
+const hold = $('hold');
+hold.onpointerdown = () => show('src'); hold.onpointerup = hold.onpointerleave = () => show(view === 'src' ? 'out' : view);
+$('ripple').onclick = () => { show(view === 'diff' ? 'out' : 'diff'); $('ripple').textContent = view === 'diff' ? 'Show the photo' : 'Show the ripple x12'; };
+$('save').onclick = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; c.getContext('2d').putImageData(new ImageData(out, W, H), 0, 0);
+  c.toBlob(b => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'photo-with-message.png'; a.click(); }, 'image/png'); };
+// The reader's address for the QR: serve.py tells it on a local Wi-Fi test; on a real site it is just read.html next to this page.
+fetch('phone-url.txt').then(r => (r.ok ? r.text() : '')).catch(() => '').then(async u => {
+  u = u.trim();
+  const local = /^(localhost|127\.|\[::1\])/.test(location.hostname);
+  if (!u && local) return;                                   // a phone can't reach localhost
+  if (!u) { u = new URL('read.html', location.href).href; $('certnote').hidden = true; }
+  const { default: QR } = await import('https://cdn.jsdelivr.net/npm/qrcode@1.5.4/+esm');
+  await QR.toCanvas($('qr'), u, { width: 150, margin: 1 }); $('purl').textContent = u; $('phone').style.display = 'flex';
+});
+// Big view: the photo fills the screen, so each photo pixel covers at least one screen pixel and the phone can stand back
+// (less moiré from the screen's own pixel grid, sharper focus).
+$('big').onclick = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; c.getContext('2d').putImageData(new ImageData(out, W, H), 0, 0);
+  c.toBlob(b => { $('fullimg').src = URL.createObjectURL(b); $('full').style.display = 'flex'; $('full').requestFullscreen?.().catch(() => {}); }, 'image/png'); };
+const closeBig = () => { $('full').style.display = 'none'; if (document.fullscreenElement) document.exitFullscreen(); };
+$('full').onclick = closeBig; addEventListener('keydown', e => e.key === 'Escape' && closeBig());
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) $('full').style.display = 'none'; });
+load('samples/vikas.jpg').catch(() => ($('status').textContent = 'Pick a photo to start.'));
+</script>
+</body>
+</html>

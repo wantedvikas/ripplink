@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Ripplink reader</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #000; color: #ececef; font: 15px/1.4 system-ui, -apple-system, sans-serif; }
+  #wrap { position: fixed; inset: 0; }
+  video { width: 100%; height: 100%; object-fit: cover; }
+  #guide { position: absolute; left: 7%; right: 7%; top: 14%; bottom: 22%; border: 2px solid #ffffffb0; border-radius: 18px; box-shadow: 0 0 0 100vmax #00000059; pointer-events: none; }
+  #top { position: absolute; top: max(14px, env(safe-area-inset-top)); left: 0; right: 0; text-align: center; font-weight: 600; text-shadow: 0 1px 4px #000; }
+  #bar { position: absolute; left: 12px; right: 12px; bottom: max(14px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; }
+  #status { font: 12px ui-monospace, Menlo, monospace; color: #cfcfd6; background: #000000a0; border-radius: 10px; padding: 8px 10px; white-space: pre-line; }
+  .row { display: flex; gap: 8px; }
+  button { flex: 1; background: #f2f2f4; color: #111; border: 0; border-radius: 12px; padding: 13px; font: 600 15px system-ui, sans-serif; }
+  button.ghost { background: #26262cdd; color: #ececef; }
+  #found { position: absolute; left: 14px; right: 14px; top: 30%; background: #101014f2; border: 1px solid #2f2f37; border-radius: 18px; padding: 20px; display: none; flex-direction: column; gap: 12px; }
+  #found .msg { font: 600 19px/1.35 system-ui, sans-serif; word-break: break-all; }
+  #found .meta { color: #9a9aa4; font-size: 12px; }
+  #found a.btn[hidden] { display: none; }
+  #found a.btn { display: block; text-align: center; background: #7ee0a1; color: #06240f; text-decoration: none; padding: 13px; border-radius: 12px; font-weight: 700; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <video id="v" playsinline muted></video>
+  <div id="guide"></div>
+  <div id="top">Point at the photo, fill the box</div>
+  <div id="found"><div class="meta">Hidden message found</div><div class="msg" id="msg"></div><a class="btn" id="open" target="_blank" rel="noopener" hidden>Open link</a><div class="row"><button class="ghost" id="again">Scan again</button></div><div class="meta" id="meta"></div></div>
+  <div id="bar">
+    <div id="status">Camera is off.</div>
+    <div class="row"><button id="start">Start camera</button><button class="ghost" id="pick">Read a photo</button></div>
+    <input type="file" id="file" accept="image/*" hidden>
+  </div>
+</div>
+<script type="module">
+const $ = id => document.getElementById(id), v = $('v'), cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
+// Two readers take turns on camera frames, so twice as many frames get read each second.
+const pool = [0, 1].map(() => ({ w: new Worker(new URL('./worker.js?v=4', import.meta.url), { type: 'module' }), busy: false, fresh: true }));
+let running = false, tries = 0, t0 = 0;
+const ask = (p, buf, W, H, opts) => new Promise(ok => { p.w.onmessage = e => ok(e.data); p.w.postMessage({ id: ++tries, buf, W, H, opts }, [buf]); });
+
+// The first web address anywhere in the message, with or without https:// (e.g. "now visit vikasghodke.com").
+function findLink(t) {
+  const m = t.match(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[\/?#][^\s]*)?/i);
+  if (!m) return null;
+  const u = m[0].replace(/[.,!?)\]'"]+$/, '');
+  return /^https?:\/\//i.test(u) ? u : 'https://' + u;
+}
+function found(r, how) {
+  running = false;
+  $('msg').textContent = r.text;
+  const link = findLink(r.text);
+  $('open').hidden = !link;
+  if (link) { $('open').href = link; $('open').textContent = 'Open ' + link.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, ''); }
+  $('meta').textContent = `${how} · ${tries} tries · ${r.info.frames > 1 ? r.info.frames + ' frames added up · ' : ''}bytes fixed: ${r.info.fixedBytes} of 94 · cell ${r.info.cell} px`;
+  $('found').style.display = 'flex';
+  navigator.vibrate?.(60);
+}
+function say(r) {
+  const i = r.info || {};
+  const hint = !i.peak || Math.min(...i.peak) < 5 ? 'looking for the pattern… hold steady' : i.cell > 13 ? 'grid found, move a little back' : i.cell < 6 ? 'grid found, move a little closer' : 'grid found, reading…';
+  $('status').textContent = `${hint}\ntry ${tries}: grid ${i.cell ?? '-'} px at ${i.angle ?? '-'}°, peaks ${i.peak ?? '-'}, ${i.patches ?? 0} patches, sync ${i.sync ?? '-'}  (${r.ms} ms)`;
+}
+function loop() {
+  if (!running) return;
+  const p = pool.find(q => !q.busy);
+  if (p && v.videoWidth) {
+    p.busy = true;
+    const W = v.videoWidth, H = v.videoHeight;
+    if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+    cx.drawImage(v, 0, 0, W, H);
+    ask(p, cx.getImageData(0, 0, W, H).data.buffer, W, H, { S: 512, tries: 2, live: true, reset: p.fresh }).then(r => {   // quick centre square, added up over frames
+      p.busy = false;
+      if (!running) return;
+      if (r.text) return found(r, `camera, ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+      say(r);
+    });
+    p.fresh = false;
+  }
+  requestAnimationFrame(loop);
+}
+$('start').onclick = async () => {
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    v.srcObject = s; await v.play();
+    $('start').textContent = 'Camera on'; $('start').disabled = true;
+    running = true; t0 = performance.now(); loop();
+  } catch (e) { $('status').textContent = 'Camera did not start: ' + e.message; }
+};
+$('again').onclick = () => { $('found').style.display = 'none'; if (v.srcObject) { running = true; for (const p of pool) p.fresh = true; t0 = performance.now(); loop(); } };
+$('pick').onclick = () => $('file').click();
+$('file').onchange = async () => {
+  const f = $('file').files[0]; if (!f) return;
+  const bmp = await createImageBitmap(f);
+  for (const side of [1080, 1500, 760]) {                     // the photo may fill more or less of the picture: try a few sizes
+    const k = Math.min(1, side / Math.min(bmp.width, bmp.height)), W = Math.round(bmp.width * k), H = Math.round(bmp.height * k);
+    cv.width = W; cv.height = H; cx.drawImage(bmp, 0, 0, W, H);
+    $('status').textContent = `reading the photo at ${W} x ${H}…`;
+    const r = await ask(pool[0], cx.getImageData(0, 0, W, H).data.buffer, W, H, {});
+    if (r.text) return found(r, `photo ${W} x ${H}`);
+    say(r);
+  }
+  $('status').textContent += '\nNo message found in this photo.';
+};
+</script>
+</body>
+</html>
