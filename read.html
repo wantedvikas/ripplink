@@ -20,6 +20,8 @@
   #found .msg { font: 600 19px/1.35 system-ui, sans-serif; word-break: break-all; }
   #found .meta { color: #9a9aa4; font-size: 12px; }
   #found a.btn[hidden] { display: none; }
+  #found [hidden] { display: none !important; }
+  #found .pay { display: flex; flex-direction: column; gap: 8px; }
   #found a.btn { display: block; text-align: center; background: #7ee0a1; color: #06240f; text-decoration: none; padding: 13px; border-radius: 12px; font-weight: 700; }
 </style>
 </head>
@@ -28,7 +30,7 @@
   <video id="v" playsinline muted></video>
   <div id="guide"></div>
   <div id="top">Point at the photo, fill the box</div>
-  <div id="found"><div class="meta">Hidden message found</div><div class="msg" id="msg"></div><a class="btn" id="open" target="_blank" rel="noopener" hidden>Open link</a><div class="row"><button class="ghost" id="again">Scan again</button></div><div class="meta" id="meta"></div></div>
+  <div id="found"><div class="meta">Hidden message found</div><div class="msg" id="msg"></div><div class="pay" id="pay" hidden></div><a class="btn" id="open" target="_blank" rel="noopener" hidden>Open link</a><div class="row"><button class="ghost" id="again">Scan again</button></div><div class="meta" id="meta"></div></div>
   <div id="bar">
     <div id="status">Camera is off.</div>
     <div class="row"><button id="start">Start camera</button><button class="ghost" id="pick">Read a photo</button></div>
@@ -49,7 +51,7 @@ function trial(r) {
   const ok = log.filter(x => x.s != null).map(x => x.s).sort((a, b) => a - b), med = ok.length ? ok[(ok.length - 1) >> 1] : NaN;
   const sum = `trial ${log.length}/${TRIALS}: read ${ok.length}, missed ${log.length - ok.length} · median ${ok.length ? med.toFixed(1) : "-"} s · slowest ${ok.length ? ok.at(-1).toFixed(1) : '-'} s\n` + log.map((x, i) => `${i + 1}: ${x.s == null ? 'miss' : x.s.toFixed(1) + ' s, ' + x.tries + ' tries, ' + x.fixed + ' fixed'}`).join(' · ');
   summary = sum; $('status').textContent = sum;
-  if (log.length >= TRIALS) { running = false; $('msg').textContent = 'Trials done'; $('open').hidden = true; $('meta').textContent = sum; $('found').style.display = 'flex'; return true; }
+  if (log.length >= TRIALS) { running = false; $('msg').textContent = 'Trials done'; $('open').hidden = true; $('pay').hidden = true; $('meta').textContent = sum; $('found').style.display = 'flex'; return true; }
   for (const p of pool) p.fresh = true;                      // the next read starts from nothing
   t0 = performance.now(); tries0 = tries;
   return false;
@@ -63,10 +65,24 @@ function findLink(t) {
   const u = m[0].replace(/[.,!?)\]'"]+$/, '');
   return /^https?:\/\//i.test(u) ? u : 'https://' + u;
 }
+// A UPI pay link: say who gets paid, then offer the UPI apps. iPhones have no app picker for upi://, so each app gets its own button.
+function upi(text) {
+  const m = text.match(/^upi:\/\/pay\?(\S+)/i); if (!m) return false;
+  const p = new URLSearchParams(m[1]), pa = p.get('pa'); if (!pa) return false;
+  const q = m[1] + (p.has('cu') ? '' : '&cu=INR'), pn = p.get('pn'), am = p.get('am');
+  $('msg').textContent = `Pay ${am ? '₹' + am + ' ' : ''}to ${pn || pa}`;
+  const ios = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const apps = ios ? [['Google Pay', 'gpay://upi/pay?'], ['PhonePe', 'phonepe://pay?'], ['Paytm', 'paytmmp://pay?']] : [['Pay with a UPI app', 'upi://pay?']];
+  const pay = $('pay'); pay.replaceChildren(); pay.hidden = false;
+  const id = document.createElement('div'); id.className = 'meta'; id.textContent = `UPI ID: ${pa}. Check the name in your app before you enter your PIN.`; pay.append(id);
+  for (const [name, pre] of apps) { const a = document.createElement('a'); a.className = 'btn'; a.href = pre + q; a.textContent = ios ? 'Pay with ' + name : name; pay.append(a); }
+  return true;
+}
 function found(r, how) {
   running = false;
   $('msg').textContent = r.text;
-  const link = findLink(r.text);
+  const isUpi = upi(r.text); if (!isUpi) $('pay').hidden = true;
+  const link = !isUpi && findLink(r.text);
   $('open').hidden = !link;
   if (link) { $('open').href = link; $('open').textContent = 'Open ' + link.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, ''); }
   $('meta').textContent = `${how} · ${tries} tries · ${r.info.frames > 1 ? r.info.frames + ' frames added up · ' : ''}bytes fixed: ${r.info.fixedBytes} of 94 · cell ${r.info.cell} px`;
@@ -109,8 +125,10 @@ $('start').onclick = async () => {
 $('again').onclick = () => { $('found').style.display = 'none'; if (v.srcObject) { running = true; for (const p of pool) p.fresh = true; t0 = performance.now(); loop(); } };
 $('pick').onclick = () => $('file').click();
 $('file').onchange = async () => {
-  const f = $('file').files[0]; if (!f) return;
-  const bmp = await createImageBitmap(f);
+  const f = $('file').files[0]; $('file').value = '';         // so picking the same file again still works
+  if (!f) return;
+  let bmp; try { bmp = await createImageBitmap(f); }
+  catch { return void ($('status').textContent = /\.hei[cf]$/i.test(f.name) ? 'This browser can\'t open HEIC photos. Use a JPG or PNG, or Safari.' : `Couldn't open "${f.name}".`); }
   for (const side of [1080, 1500, 760]) {                     // the photo may fill more or less of the picture: try a few sizes
     const k = Math.min(1, side / Math.min(bmp.width, bmp.height)), W = Math.round(bmp.width * k), H = Math.round(bmp.height * k);
     cv.width = W; cv.height = H; cx.drawImage(bmp, 0, 0, W, H);

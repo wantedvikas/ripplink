@@ -33,6 +33,20 @@ To hide your own message: **Use another photo**, type the message, **Hide messag
 
 Save the result as PNG. A heavy JPEG (like WhatsApp's) wipes most of the ripple out.
 
+### UPI payment links
+
+A photo can also carry a UPI payment link, so scanning it opens a UPI app to pay.
+
+1. On the hide page, open **UPI payment link**, then type the UPI ID, a name and an amount (name and amount are optional).
+2. Click **Put it in the message**, then **Hide message**.
+
+The page writes a standard link like `upi://pay?pa=name@okaxis&pn=Shop&am=50`, and the reader adds `&cu=INR`. When the reader finds one, it shows **Pay ₹50 to Shop** and the UPI ID first, then the buttons:
+
+- **iPhone:** iOS has no app picker for UPI links, so there is one button each for Google Pay, PhonePe and Paytm. All three opened with the payee and amount filled in on an iPhone 15 with Safari.
+- **Android:** one **Pay with a UPI app** button, which opens the phone's UPI app picker. Not tested on a real Android phone yet.
+
+No money moves until the payer checks the name in their UPI app and enters their PIN there. Ripplink never sees the payment.
+
 ## How it works
 
 ### Hiding
@@ -134,6 +148,7 @@ One try takes about 160–240 ms on a Mac mini M1 (Node) with the phone straight
 - **A turned phone is slower.** It reads, but often takes a few frames more than straight on. Turns past about 40° haven't been tested.
 - **Tested on screens only.** Printed paper hasn't been tested yet.
 - **Not a security feature.** Anyone with the reader can read the message. It's a hidden link, not a secret.
+- **Check who you pay.** Anyone can hide their own UPI link in a photo, the same as with a printed UPI QR. Before you enter your PIN, check the name your UPI app shows.
 
 ## Has this been done before?
 

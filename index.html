@@ -14,6 +14,7 @@
   label { font-size: 13px; color: #b8b8c2; display: flex; justify-content: space-between; }
   textarea { width: 100%; box-sizing: border-box; background: #18181c; color: #fff; border: 1px solid #2b2b33; border-radius: 10px; padding: 10px; font: 14px ui-monospace, Menlo, monospace; resize: vertical; }
   input[type=range] { width: 100%; }
+  input.f { width: 100%; box-sizing: border-box; background: #18181c; color: #fff; border: 1px solid #2b2b33; border-radius: 10px; padding: 9px 10px; font: 14px system-ui, sans-serif; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; }
   button { background: #f2f2f4; color: #111; border: 0; border-radius: 10px; padding: 10px 14px; font: 600 14px system-ui, sans-serif; cursor: pointer; }
   button.ghost { background: #232329; color: #ececef; }
@@ -32,6 +33,16 @@
   <p class="note">Hide a link inside a photo. The photo looks the same, and a phone camera on the <a href="read.html">reader</a> reads the link back from the screen.</p>
   <label>Message <span id="count"></span></label>
   <textarea id="msg" rows="3">https://github.com/wantedvikas/ripplink</textarea>
+  <details>
+    <summary>UPI payment link</summary>
+    <div>
+      <p class="note">The reader shows who gets paid, then opens Google Pay, PhonePe, Paytm or another UPI app. The payer checks the name and enters their PIN in that app.</p>
+      <input class="f" id="upiid" placeholder="UPI ID, e.g. name@okaxis" autocomplete="off" spellcheck="false">
+      <input class="f" id="upiname" placeholder="Name shown to the payer (optional)" autocomplete="off">
+      <input class="f" id="upiam" placeholder="Amount in ₹ (optional)" inputmode="decimal" autocomplete="off">
+      <div class="row"><button class="ghost" id="upigo">Put it in the message</button></div>
+    </div>
+  </details>
   <div class="row">
     <button class="ghost" id="pick">Use another photo</button>
     <input type="file" id="file" accept="image/*" hidden>
@@ -98,6 +109,15 @@ function count() {
   $('go').disabled = !n || n > MAX_BYTES;
 }
 $('msg').oninput = count; count();
+$('upigo').onclick = () => {                                   // a standard UPI pay link; the reader adds &cu=INR to save bytes
+  const pa = $('upiid').value.trim(), pn = $('upiname').value.trim(), am = $('upiam').value.trim();
+  if (!/^[\w.-]+@[a-z][a-z0-9]*$/i.test(pa)) return void ($('status').textContent = 'That UPI ID doesn\'t look right. It looks like name@bank.');
+  if (am && !/^\d+(\.\d{1,2})?$/.test(am)) return void ($('status').textContent = 'Write the amount as a number, like 500 or 99.50.');
+  $('msg').value = `upi://pay?pa=${pa}` + (pn ? `&pn=${encodeURIComponent(pn)}` : '') + (am ? `&am=${am}` : '');
+  count();
+  const n = new TextEncoder().encode($('msg').value).length;
+  $('status').textContent = n > MAX_BYTES ? `The link is ${n} bytes, ${n - MAX_BYTES} too many. Use a shorter name, or leave it out.` : 'UPI link is in the message. Now press Hide message.';
+};
 $('sv').textContent = $('strength').value; $('strength').oninput = () => ($('sv').textContent = $('strength').value);
 $('pick').onclick = () => $('file').click();
 $('file').onchange = async () => {
