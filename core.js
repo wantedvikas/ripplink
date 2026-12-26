@@ -88,12 +88,12 @@ export function tileFor(text) {                              // Int8Array(784) o
 // F: Float32Array(784) of cell readings in camera grid order (b*28+a). Tries 4 rotations x 784 shifts.
 const MAPS = [(a, b) => [a, b], (a, b) => [b, -a], (a, b) => [-a, -b], (a, b) => [-b, a]];
 // Live camera: line this frame's tile up with the running sum (4 turns x 784 shifts), add it in, and read the sum.
-function combine(acc, F) {
-  let rms = 0; for (const v of F) rms += v * v; rms = Math.sqrt(rms / CELLS) || 1;
-  const f = F.map(v => v / rms);
-  if (!acc.tile) { acc.tile = f; acc.frames = 1; return null; }
+// Fs: this frame's tiles, one per grid guess; only the one that lines up best with the sum is added.
+function combine(acc, Fs) {
+  const norm = F => { let rms = 0; for (const v of F) rms += v * v; rms = Math.sqrt(rms / CELLS) || 1; return F.map(v => v / rms); };
+  if (!acc.tile) { acc.tile = norm(Fs[0]); acc.frames = 1; acc.miss = 0; return null; }
   let best = -Infinity, bg = null;
-  for (let r = 0; r < 4; r++) {
+  for (const f of Fs.map(norm)) for (let r = 0; r < 4; r++) {
     const G = new Float32Array(CELLS), sg = r & 1 ? -1 : 1;
     for (let b = 0; b < TILE; b++) for (let a = 0; a < TILE; a++) { const [x, y] = MAPS[r](a, b); G[md(y) * TILE + md(x)] = sg * f[b * TILE + a]; }
     for (let dy = 0; dy < TILE; dy++) for (let dx = 0; dx < TILE; dx++) {
@@ -102,7 +102,11 @@ function combine(acc, F) {
     }
   }
   const n = acc.frames, sum = new Float32Array(CELLS);
-  if (best / CELLS < 0.08 * n) { acc.tile = f; acc.frames = 1; return null; }   // doesn't match the earlier frames: start over
+  if (best / CELLS < 0.08 * n) {                             // matches none of the earlier frames: a bad frame, or the phone moved to another photo
+    if (++acc.miss >= 3) { acc.tile = norm(Fs[0]); acc.frames = 1; acc.miss = 0; }   // three in a row: start over
+    return null;
+  }
+  acc.miss = 0;
   for (let y = 0; y < TILE; y++) for (let x = 0; x < TILE; x++) { const k = md(y + bg.dy) * TILE + md(x + bg.dx); sum[k] = acc.tile[k] + bg.G[y * TILE + x]; }
   acc.tile = sum; acc.frames = Math.min(n + 1, 8);
   if (n >= 8) for (let k = 0; k < CELLS; k++) acc.tile[k] *= 7 / 8;   // keep the last ~8 frames
@@ -215,7 +219,7 @@ export function lattice(g, W, H, S, dbg, acc) {
   let mu = 0; for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) mu += g[(y0 + y) * W + x0 + x]; mu /= N;
   for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) Cr[y * S + x] = (g[(y0 + y) * W + x0 + x] - mu) * han[x] * han[y];
   fft2(Cr, Ci, S);
-  const out = [];
+  const out = [], tilted = [], weak = [];
   let band = 0;
   for (let p0 = 4.5; p0 < 16; p0 *= 1.45, band++) {          // cells of p0 .. 1.45·p0 camera px
     if (acc?.band != null && band !== acc.band) continue;    // live: the grid was found in this band a moment ago, skip the others
@@ -226,6 +230,7 @@ export function lattice(g, W, H, S, dbg, acc) {
     for (let i = 0; i < N; i++) { e[i] = re[i] * re[i]; em += e[i]; } em /= N;
     const loc = boxMean(e, S, S, 8);
     let mean = 0; for (let i = 0; i < N; i++) { re[i] = e[i] / (loc[i] + em * 0.05); im[i] = 0; mean += re[i]; } mean /= N;
+    const R0 = S >= 512 ? Float32Array.from(re) : null;      // kept for the tilt search below
     for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) re[y * S + x] = (re[y * S + x] - mean) * han[x] * han[y];
     fft2(re, im, S);
     let M = new Float32Array(N); for (let i = 0; i < N; i++) M[i] = re[i] * re[i] + im[i] * im[i];
@@ -255,6 +260,7 @@ export function lattice(g, W, H, S, dbg, acc) {
       if (Math.abs(p.kx * q.kx + p.ky * q.ky) / (lp * lq) > 0.2 || lp / lq > 1.2 || lq / lp > 1.2) continue;   // a square grid: same length, 90°
       if (!best || p.pk + q.pk > best.s) best = { s: p.pk + q.pk, p, q };
     }
+    if (R0) weak.push({ R0, p0, band, pk: best ? Math.min(best.p.pk, best.q.pk) : 0 });
     if (!best) continue;
     {                                                        // diagonal pair? then the half-sums are the real cell axes
       const { p, q } = best, h1 = { kx: Math.round((p.kx + q.kx) / 2), ky: Math.round((p.ky + q.ky) / 2) }, h2 = { kx: Math.round((p.kx - q.kx) / 2), ky: Math.round((p.ky - q.ky) / 2) };
@@ -274,7 +280,100 @@ export function lattice(g, W, H, S, dbg, acc) {
     out.push({ E1, E2, pk: [best.p.pk, best.q.pk], s: best.s, band });
     if (dbg) (dbg.bands ??= []).push({ p0: +p0.toFixed(1), top: top.slice(0, 4).map(c => [c.kx, c.ky, +c.pk.toFixed(1)]), pick: [best.p.kx, best.p.ky, best.q.kx, best.q.ky] });
   }
-  return out.sort((p, q) => q.s - p.s);
+  if (dbg?.forceTilt || !weak.some(w => w.pk >= 6)) for (const w of acc && weak.length > 1 ? [weak[(acc.tb = ((acc.tb ?? -1) + 1) % weak.length)]] : weak) { const t = tiltLattice(w.R0, S, w.p0, w.band, acc); if (t) tilted.push(t); }
+  return [...out.sort((p, q) => q.s - p.s), ...tilted.sort((p, q) => q.s - p.s)];
+}
+
+// Tilted phone: the cell size changes across the frame, which smears the big FFT's peaks. So cut the square into
+// 5 x 5 small tiles and, for each guess of the perspective q, map every tile's spectrum back to the centre's
+// frequencies and add them up. The right q gives sharp peaks, and with it a perspective map of the whole grid.
+// Cell coords c = B x / (1 + q·x) for x in px from the centre, so the local frequency at x is
+// f(x) = ((1 + q·x) f0 - q (x·f0)) / (1 + q·x)^2, with f0 the frequency at the centre.
+const TT = 128, TOFF = [-192, -96, 0, 96, 192], HANT = Float64Array.from({ length: TT }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / TT));
+const QSTEP = [2.4e-4, 0.8e-4, 0.3e-4], QMAX = 7.5e-4;   // q up to 7.5e-4/px is about a 45° turn on a phone camera
+function tiltLattice(R0, S, p0, band, acc) {
+  if (!R0) return null;
+  const tiles = [];
+  for (const oy of TOFF) for (const ox of TOFF) {
+    const x0 = S / 2 + ox - TT / 2, y0 = S / 2 + oy - TT / 2, re = new Float64Array(TT * TT), im = new Float64Array(TT * TT);
+    let m = 0; for (let y = 0; y < TT; y++) for (let x = 0; x < TT; x++) m += R0[(y0 + y) * S + x0 + x]; m /= TT * TT;
+    for (let y = 0; y < TT; y++) for (let x = 0; x < TT; x++) re[y * TT + x] = (R0[(y0 + y) * S + x0 + x] - m) * HANT[x] * HANT[y];
+    fft2(re, im, TT);
+    const P = new Float32Array(TT * TT); for (let i = 0; i < P.length; i++) P[i] = re[i] * re[i] + im[i] * im[i];
+    if (acc) { const key = `${S}:${band}:t${tiles.length}`, prev = acc[key]; if (prev) for (let i = 0; i < P.length; i++) P[i] = prev[i] = prev[i] * 0.65 + P[i] * 0.35; else acc[key] = P.slice(); }
+    let sum = 0; for (let i = 0; i < P.length; i++) sum += Math.sqrt(P[i]);
+    const SP = new Float32Array(TT * TT), k = P.length / (sum || 1);  // every tile counts the same, busy or not
+    for (let y = 0; y < TT; y++) for (let x = 0; x < TT; x++) SP[(y ^ 64) * TT + (x ^ 64)] = Math.sqrt(P[y * TT + x]) * k;   // centre-shifted: bin k sits at k + 64
+    tiles.push({ P: SP, ox, oy });
+  }
+  const rmin = ((2 * TT) / (p0 * 1.45)) * 0.8, rmax = Math.min(TT / 2 - 3, ((2 * TT) / p0) * 1.07 / 0.7), coarse = [];
+  for (let ky = -2; ky <= rmax; ky++) for (let kx = -Math.floor(rmax); kx <= rmax; kx++) { const r = Math.hypot(kx, ky); if (r >= rmin && r <= rmax) coarse.push(kx, ky); }
+  const near = pts => { const out = [], seen = new Set(); for (const [cx, cy] of pts) for (let dy = -9; dy <= 9; dy++) for (let dx = -9; dx <= 9; dx++) { const kx = cx + dx, ky = cy + dy, key = ky * 1000 + kx; if (!seen.has(key) && Math.hypot(kx, ky) >= rmin * 0.9) { seen.add(key); out.push(kx, ky); } } return out; };
+  const sumAt = (q0, q1, bins) => {                           // the tiles' spectra added up in the centre's frequencies (centre-shifted too)
+    const G = new Float32Array(TT * TT), n = bins.length;
+    for (const { P, ox, oy } of tiles) {
+      const d = 1 + q0 * ox + q1 * oy, id2 = 1 / (d * d);
+      for (let i = 0; i < n; i += 2) {
+        const kx = bins[i], ky = bins[i + 1], xf = ox * kx + oy * ky, bx = (d * kx - q0 * xf) * id2 + 64, by = (d * ky - q1 * xf) * id2 + 64;
+        if (!(bx >= 0 && by >= 0 && bx < TT - 1 && by < TT - 1)) continue;   // past the tile's Nyquist: nothing to add
+        const xi = bx | 0, yi = by | 0, fx = bx - xi, fy = by - yi, j = yi * TT + xi;
+        G[(ky + 64) * TT + kx + 64] += (P[j] * (1 - fx) + P[j + 1] * fx) * (1 - fy) + (P[j + TT] * (1 - fx) + P[j + TT + 1] * fx) * fy;
+      }
+    }
+    return G;
+  };
+  const pick = (G, bins, step) => {                           // best square-ish pair of peaks, as in lattice() but allowing for foreshortening
+    const at = (kx, ky) => (kx >= -64 && kx < 64 && ky >= -64 && ky < 64 ? G[(ky + 64) * TT + kx + 64] : 0);
+    const z = (kx, ky) => { let s1 = 0, s2 = 0, n = 0; for (let dy = -6; dy <= 6; dy += step) for (let dx = -6; dx <= 6; dx += step) if (Math.max(Math.abs(dx), Math.abs(dy)) > 2) { const v = at(kx + dx, ky + dy); if (v) { s1 += v; s2 += v * v; n++; } }
+      const m = s1 / n, sd = Math.sqrt(Math.max(1e-12, s2 / n - m * m)); return (at(kx, ky) - m) / sd; };
+    const cands = [];
+    for (let i = 0; i < bins.length; i += 2) {
+      const kx = bins[i], ky = bins[i + 1], v = at(kx, ky); let top = true;
+      for (let dy = -step; dy <= step && top; dy += step) for (let dx = -step; dx <= step; dx += step) if ((dx || dy) && at(kx + dx, ky + dy) > v) { top = false; break; }
+      if (top) cands.push({ kx, ky, v });
+    }
+    cands.sort((p, q) => q.v - p.v);
+    const top = cands.slice(0, 12).map(c => ({ ...c, pk: z(c.kx, c.ky) }));
+    const zNear = (kx, ky) => { let b = -1e9; for (let dy = -step; dy <= step; dy += step) for (let dx = -step; dx <= step; dx += step) { const v = at(kx + dx, ky + dy); if (v && v > b) b = v; } return b > 0 ? b : 0; };
+    const dz = (kx, ky) => { if (Math.hypot(kx, ky) > rmax) return 0; let bx = kx, by = ky; for (let dy = -step; dy <= step; dy += step) for (let dx = -step; dx <= step; dx += step) if (at(kx + dx, ky + dy) > at(bx, by)) { bx = kx + dx; by = ky + dy; } return at(bx, by) ? Math.max(0, z(bx, by)) : 0; };
+    let best = null;
+    for (let i = 0; i < top.length; i++) for (let j = i + 1; j < top.length; j++) {
+      const p = top[i], q = top[j], lp = Math.hypot(p.kx, p.ky), lq = Math.hypot(q.kx, q.ky);
+      if (Math.abs(p.kx * q.kx + p.ky * q.ky) / (lp * lq) > 0.35 || lp / lq > 1.45 || lq / lp > 1.45) continue;
+      // a real grid also shows weaker peaks at p + q and p - q; noise peaks almost never line up like that
+      const sc = p.pk + q.pk + 0.5 * (dz(p.kx + q.kx, p.ky + q.ky) + (p.ky - q.ky >= -2 ? dz(p.kx - q.kx, p.ky - q.ky) : dz(q.kx - p.kx, q.ky - p.ky)));
+      if (!best || sc > best.s) best = { s: sc, p, q };
+    }
+    if (best) {                                               // diagonal pair? then the half-sums are the cell axes
+      const { p, q } = best, r2 = v => step * Math.round(v / step), peakAt = c => { let bx = c.kx, by = c.ky; for (let dy = -step; dy <= step; dy += step) for (let dx = -step; dx <= step; dx += step) if (at(c.kx + dx, c.ky + dy) > at(bx, by)) { bx = c.kx + dx; by = c.ky + dy; } return { kx: bx, ky: by, pk: z(bx, by) }; };
+      const h1 = peakAt({ kx: r2((p.kx + q.kx) / 2), ky: r2((p.ky + q.ky) / 2) }), h2 = peakAt({ kx: r2((p.kx - q.kx) / 2), ky: r2((p.ky - q.ky) / 2) }), lim = 0.4 * Math.min(p.pk, q.pk);
+      if (Math.hypot(h1.kx, h1.ky) >= rmin && h1.pk > lim && h2.pk > lim) best = { s: best.s, p: h1, q: h2 };
+    }
+    return best && { ...best, at };
+  };
+  let bq = [0, 0], bb = null;
+  for (let k = 0; k < QSTEP.length; k++) {                    // coarse to fine search over q: all bins first, then only near the peaks found
+    const st = QSTEP[k], c = bq, R = k ? 1 : Math.round(QMAX / st), step = 1;
+    const P_ = bb && bb.p, Q_ = bb && bb.q, dm = P_ && (P_.ky - Q_.ky >= -2 ? [P_.kx - Q_.kx, P_.ky - Q_.ky] : [Q_.kx - P_.kx, Q_.ky - P_.ky]);
+    const bins = k ? near([[P_.kx, P_.ky], [Q_.kx, Q_.ky], [P_.kx + Q_.kx, P_.ky + Q_.ky], dm, [Math.round((P_.kx + Q_.kx) / 2), Math.round((P_.ky + Q_.ky) / 2)], [Math.round((P_.kx - Q_.kx) / 2), Math.round((P_.ky - Q_.ky) / 2)]]) : coarse;
+    if (k) bb = null;
+    for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) {
+      const q0 = c[0] + i * st, q1 = c[1] + j * st; if (Math.hypot(q0, q1) > QMAX * 1.05) continue;
+      const b = pick(sumAt(q0, q1, bins), bins, step); if (b && (!bb || b.s > bb.s)) { bb = b; bq = [q0, q1]; }
+    }
+    if (!bb) return null;
+  }
+  if (!bb) return null;
+  const { at } = bb, refine = ({ kx, ky }) => {
+    const v0 = at(kx, ky), dxp = (at(kx - 1, ky) - at(kx + 1, ky)) / (2 * (at(kx - 1, ky) - 2 * v0 + at(kx + 1, ky)) || 1);
+    const dyp = (at(kx, ky - 1) - at(kx, ky + 1)) / (2 * (at(kx, ky - 1) - 2 * v0 + at(kx, ky + 1)) || 1);
+    return [(kx + Math.max(-0.5, Math.min(0.5, dxp))) / TT, (ky + Math.max(-0.5, Math.min(0.5, dyp))) / TT];
+  };
+  const f1 = refine(bb.p), f2 = refine(bb.q), det = f1[0] * f2[1] - f1[1] * f2[0];
+  if (Math.abs(det) < 1e-6) return null;
+  const E1 = [(2 * f2[1]) / det, (-2 * f2[0]) / det]; let E2 = [(-2 * f1[1]) / det, (2 * f1[0]) / det];
+  if (E1[0] * E2[1] - E1[1] * E2[0] < 0) E2 = [-E2[0], -E2[1]];
+  return { E1, E2, q: bq, pk: [bb.p.pk, bb.q.pk], s: bb.s, band };
 }
 const md2 = (v, n) => ((v % n) + n) % n;
 const masks = new Map();
@@ -288,6 +387,10 @@ function bandMask(S, p0) {                                   // ring band-pass a
   masks.set(key, m); return m;
 }
 
+function inv3(m) {
+  const [a, b, c, d, e, f, g, h, i] = m, A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g, det = a * A + b * B + c * C;
+  return [A / det, -(b * i - c * h) / det, (b * f - c * e) / det, B / det, (a * i - c * g) / det, -(a * f - c * d) / det, C / det, -(a * h - b * g) / det, (a * e - b * d) / det];
+}
 // A grid map M (3x3, row-major) takes cell coords (a, b) to camera px; it can be a full perspective map.
 const apply = (M, a, b) => { const z = M[6] * a + M[7] * b + M[8]; return [(M[0] * a + M[1] * b + M[2]) / z, (M[3] * a + M[4] * b + M[5]) / z]; };
 const shift = (M, u, v) => [M[0], M[1], M[0] * u + M[1] * v + M[2], M[3], M[4], M[3] * u + M[4] * v + M[5], M[6], M[7], M[6] * u + M[7] * v + M[8]];
@@ -343,15 +446,23 @@ function fitMap(pts, persp) {
 }
 
 // g: luminance Float32Array W x H (a camera frame or photo). Returns { text, info }.
+const QMIN = 4.5;
 export function decode(g, W, H, o = {}) {
   const big = Math.min(W, H) >= 1024 ? 1024 : Math.min(W, H) >= 512 ? 512 : 256;
-  let last = { text: null, info: { stage: 'no ripple found' } };
+  let last = { text: null, info: { stage: 'no ripple found' } }; const Fs = [];
   for (const S of o.S ? [o.S] : [big, 512, 256].filter((v, i, a) => v <= big && a.indexOf(v) === i)) {   // a smaller square copes better with a tilted phone
-    for (const L of lattice(g, W, H, S, null, o.acc).slice(0, o.tries ?? 2)) {
-      if (o.acc && Math.min(...L.pk) < 4.5) { o.acc.band = null; last = { text: null, info: { cell: +Math.hypot(...L.E1).toFixed(2), peak: L.pk.map(v => +v.toFixed(1)) } }; break; }   // live: no clear grid yet, take the next frame sooner
-      if (o.acc) o.acc.band = L.band;
+    const Ls = lattice(g, W, H, S, null, o.acc), cand = [...Ls.filter(L => !L.q).slice(0, o.tries ?? 2), ...Ls.filter(L => L.q).slice(0, 1)];
+    let tried = false;
+    for (const L of cand) {
+      if (o.acc && Math.min(...L.pk) < (L.q ? QMIN : 4.5)) { if (!tried) last = { text: null, info: { cell: +Math.hypot(...L.E1).toFixed(2), peak: L.pk.map(v => +v.toFixed(1)) } }; continue; }   // live: no clear grid yet, take the next frame sooner
+      tried = true; if (o.acc && !L.q) o.acc.band = L.band;
       last = readGrid(g, W, H, L, o); if (last.text) return last;
+      Fs.push(last.F);
     }
+    if (o.acc && !tried) o.acc.band = null;
+  }
+  if (o.acc && Fs.length) {                                  // live camera: add this frame's cell readings to the earlier ones
+    const r = combine(o.acc, Fs); if (r) return { text: r.text, info: { ...last.info, sync: +r.sync.toFixed(2), fixedBytes: r.fixedBytes, frames: r.frames } };
   }
   return last;
 }
@@ -361,6 +472,11 @@ function readGrid(g, W, H, L, o) {
   const patch = (M, a0, b0, r, du, dv) => { let s = 0, n = 0; for (let b = b0 - r; b <= b0 + r; b++) for (let a = a0 - r; a <= a0 + r; a++) { const c = read(M, a + du, b + dv); if (c === c) { s += Math.abs(c); n++; } } return n > (2 * r + 1) ** 2 / 2 ? s / n : NaN; };
   // 1. where the cells start: the offset at which all tiles near the centre agree with each other (photo detail never does)
   let M = [E1[0], E2[0], cx, E1[1], E2[1], cy, 0, 0, 1], bu = 0, bv = 0, bs = -1;
+  if (L.q) {                                                 // c = B x / (1 + q·x)  =>  M = move(cx, cy) · inverse([[B, 0], [q, 1]])
+    const d = E1[0] * E2[1] - E2[0] * E1[1], B = [E2[1] / d, -E2[0] / d, -E1[1] / d, E1[0] / d], [q0, q1] = L.q;
+    const G = [B[0], B[1], 0, B[2], B[3], 0, q0, q1, 1], I = inv3(G);
+    M = [I[0] + cx * I[6], I[1] + cx * I[7], I[2] + cx * I[8], I[3] + cy * I[6], I[4] + cy * I[7], I[5] + cy * I[8], I[6], I[7], I[8]];
+  }
   const R2 = 24, agree = (u, v) => {
     const F = new Float32Array(CELLS), cnt = new Float32Array(CELLS); let e = 0;
     for (let b = -R2; b <= R2; b++) for (let a = -R2; a <= R2; a++) { const c = read(M, a + u, b + v); if (c === c) { const k = md(b) * TILE + md(a); F[k] += c; cnt[k]++; e += c * c; } }
@@ -391,7 +507,7 @@ function readGrid(g, W, H, L, o) {
     }
     if (!found.length) break;
     for (const f of found) { pts.push(f.slice(0, 5)); good.add(`${f[5]},${f[6]}`); }
-    M = fitMap(pts, ring >= 2) ?? M;
+    M = fitMap(pts, ring >= 2 || !!L.q) ?? M;
     for (const f of found) addPatch(f[0], f[1]);
   }
   // 3. add up every cell near a patch that followed well
@@ -404,8 +520,7 @@ function readGrid(g, W, H, L, o) {
     }
   }
   for (let k = 0; k < CELLS; k++) F[k] = cnt[k] ? F[k] / cnt[k] : 0;
-  let res = readTile(F);
-  if (!res.text && o.acc) res = combine(o.acc, F) ?? res;     // live camera: add this frame's cell readings to the earlier ones
+  const res = readTile(F);
   if (o.dbg) Object.assign(o.dbg, { F, M, patches: good.size, pts });
-  return { text: res.text, info: { cell: +Math.hypot(...E1).toFixed(2), angle: +((Math.atan2(E1[1], E1[0]) * 180) / Math.PI).toFixed(1), peak: L.pk.map(v => +v.toFixed(1)), patches: good.size, cells: used, sync: +res.sync.toFixed(2), fixedBytes: res.fixedBytes, frames: res.frames ?? 1 } };
+  return { text: res.text, F, info: { cell: +Math.hypot(...E1).toFixed(2), angle: +((Math.atan2(E1[1], E1[0]) * 180) / Math.PI).toFixed(1), peak: L.pk.map(v => +v.toFixed(1)), patches: good.size, cells: used, sync: +res.sync.toFixed(2), fixedBytes: res.fixedBytes, frames: res.frames ?? 1 } };
 }

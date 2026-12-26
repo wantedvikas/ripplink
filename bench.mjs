@@ -1,5 +1,5 @@
 // bench.mjs: hide a message in a photo, then read it back through fake camera shots. Needs node + ffmpeg.
-// node bench.mjs [strength] [cell px]
+// node bench.mjs [strength] [cell px] [tilt | multi]   (tilt: phone turned sideways; multi: weak frames added up)
 import { execFileSync } from 'node:child_process';
 import * as C from './core.js';
 
@@ -30,12 +30,22 @@ console.log(`hidden ${new TextEncoder().encode(MSG).length} bytes, strength ${A}
 ff(['-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${W}x${H}`, '-i', '-', 'hidden.png'], Buffer.from(enc));
 
 // 3. fake camera: perspective, blur, exposure, noise, optional JPEG
-function shot(img, { s = 0.8, rot = 0, px = 0, py = 0, blur = 1, noise = 3, gain = 0.85, off = 14, jpeg = 0, CW = 1080, CH = 1920 }) {
+// tilt: the phone turned sideways by that many degrees, seen through a pinhole camera of focal length f px
+// (f 1400 is about an iPhone main camera filming 1080 px wide in portrait); s is the scale at the centre.
+function shot(img, { s = 0.8, rot = 0, px = 0, py = 0, tilt = 0, f = 1400, blur = 1, noise = 3, gain = 0.85, off = 14, jpeg = 0, CW = 1080, CH = 1920 }) {
   const th = (rot * Math.PI) / 180, co = Math.cos(th), si = Math.sin(th), out = new Float32Array(CW * CH * 3);
+  const ct = Math.cos((tilt * Math.PI) / 180), st = Math.sin((tilt * Math.PI) / 180), Z = f / s;
   for (let y = 0; y < CH; y++) for (let x = 0; x < CW; x++) {
-    const dx = x - CW / 2, dy = y - CH / 2;                       // solve (sR - d pᵀ)(u,v) = d
-    const a = s * co - dx * px, b = -s * si - dx * py, c = s * si - dy * px, d = s * co - dy * py, det = a * d - b * c;
-    const u = (d * dx - b * dy) / det + W / 2, v = (-c * dx + a * dy) / det + H / 2, o = (y * CW + x) * 3;
+    const dx = x - CW / 2, dy = y - CH / 2, o = (y * CW + x) * 3;
+    let u, v;
+    if (tilt) {                                                    // ray through the pixel meets the turned screen
+      const rx = co * dx + si * dy, ry = -si * dx + co * dy, den = f * ct - rx * st;
+      if (den <= 0) { out[o] = 22; out[o + 1] = 22; out[o + 2] = 26; continue; }
+      const uu = (rx * Z) / den; u = uu + W / 2; v = (ry * (Z + uu * st)) / f + H / 2;
+    } else {                                                       // solve (sR - d pᵀ)(u,v) = d
+      const a = s * co - dx * px, b = -s * si - dx * py, c = s * si - dy * px, d = s * co - dy * py, det = a * d - b * c;
+      u = (d * dx - b * dy) / det + W / 2; v = (-c * dx + a * dy) / det + H / 2;
+    }
     if (u < 0 || v < 0 || u >= W - 1 || v >= H - 1) { out[o] = 22; out[o + 1] = 22; out[o + 2] = 26; continue; }
     const ui = u | 0, vi = v | 0, fu = u - ui, fv = v - vi;
     for (let k = 0; k < 3; k++) { const j = (vi * W + ui) * 3 + k; out[o + k] = (img[j] * (1 - fu) + img[j + 3] * fu) * (1 - fv) + (img[j + W * 3] * (1 - fu) + img[j + W * 3 + 3] * fu) * fv; }
@@ -53,6 +63,25 @@ function shot(img, { s = 0.8, rot = 0, px = 0, py = 0, blur = 1, noise = 3, gain
   return { bytes, CW, CH };
 }
 
+if (process.argv[4] === 'tilt') {                         // phone turned sideways: 4 holds per angle, each up to 8 shaky frames in live mode, plus the full decoder on one shot
+  let ms = 0, n = 0;
+  for (const tilt of [0, 10, 20, 30, 40]) {
+    let full = 0; const at = [];
+    for (let k = 0; k < 4; k++) {
+      const acc = {}, t = k % 2 ? -tilt : tilt, rot = 2 + k * 23; let got = 0;
+      for (let f = 1; f <= 8 && !got; f++) {
+        const { bytes, CW, CH } = shot(enc, { s: 0.8 + 0.003 * Math.sin(f + k), tilt: t + 0.3 * Math.sin(f * 1.3), rot: rot + 0.1 * Math.sin(f * 1.7), blur: 1, noise: 3 });
+        const g = C.luminance(bytes, CW, CH, 3), t0 = Date.now(), r = C.decode(g, CW, CH, { S: 512, tries: 2, acc }); ms += Date.now() - t0; n++;
+        if (r.text === MSG) got = f;
+        if (f === 1) full += C.decode(g, CW, CH).text === MSG;
+      }
+      at.push(got || '-');
+    }
+    console.log(`tilt ${String(tilt).padStart(2)}°: live read at frame [${at}] (- = not in 8), full decoder ${full}/4`);
+  }
+  console.log(`live: ${Math.round(ms / n)} ms a frame`);
+  process.exit(0);
+}
 if (process.argv[4] === 'multi') {                        // live-camera mode: weak frames one after another, shared running sums, 6 runs each
   for (const noise of [5, 7]) {
     let alone = 0, frames = 0, reads = [];

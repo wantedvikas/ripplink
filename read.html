@@ -38,8 +38,22 @@
 <script type="module">
 const $ = id => document.getElementById(id), v = $('v'), cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
 // Two readers take turns on camera frames, so twice as many frames get read each second.
-const pool = [0, 1].map(() => ({ w: new Worker(new URL('./worker.js?v=4', import.meta.url), { type: 'module' }), busy: false, fresh: true }));
-let running = false, tries = 0, t0 = 0;
+const pool = [0, 1].map(() => ({ w: new Worker(new URL('./worker.js?v=5', import.meta.url), { type: 'module' }), busy: false, fresh: true }));
+let running = false, tries = 0, t0 = 0, tries0 = 0;
+// ?trials=10: measure. Reads again and again, logs the time of each read (15 s with no read counts as a miss), then shows a summary.
+const TRIALS = +new URLSearchParams(location.search).get('trials') || 0, LIMIT = 15, log = [];
+let summary = '';
+function trial(r) {
+  const s = (performance.now() - t0) / 1000;
+  log.push(r ? { s, tries: tries - tries0, fixed: r.info.fixedBytes } : { s: null });
+  const ok = log.filter(x => x.s != null).map(x => x.s).sort((a, b) => a - b), med = ok.length ? ok[(ok.length - 1) >> 1] : NaN;
+  const sum = `trial ${log.length}/${TRIALS}: read ${ok.length}, missed ${log.length - ok.length} · median ${ok.length ? med.toFixed(1) : "-"} s · slowest ${ok.length ? ok.at(-1).toFixed(1) : '-'} s\n` + log.map((x, i) => `${i + 1}: ${x.s == null ? 'miss' : x.s.toFixed(1) + ' s, ' + x.tries + ' tries, ' + x.fixed + ' fixed'}`).join(' · ');
+  summary = sum; $('status').textContent = sum;
+  if (log.length >= TRIALS) { running = false; $('msg').textContent = 'Trials done'; $('open').hidden = true; $('meta').textContent = sum; $('found').style.display = 'flex'; return true; }
+  for (const p of pool) p.fresh = true;                      // the next read starts from nothing
+  t0 = performance.now(); tries0 = tries;
+  return false;
+}
 const ask = (p, buf, W, H, opts) => new Promise(ok => { p.w.onmessage = e => ok(e.data); p.w.postMessage({ id: ++tries, buf, W, H, opts }, [buf]); });
 
 // The first web address anywhere in the message, with or without https:// (e.g. "now visit vikasghodke.com").
@@ -62,7 +76,7 @@ function found(r, how) {
 function say(r) {
   const i = r.info || {};
   const hint = !i.peak || Math.min(...i.peak) < 5 ? 'looking for the pattern… hold steady' : i.cell > 13 ? 'grid found, move a little back' : i.cell < 6 ? 'grid found, move a little closer' : 'grid found, reading…';
-  $('status').textContent = `${hint}\ntry ${tries}: grid ${i.cell ?? '-'} px at ${i.angle ?? '-'}°, peaks ${i.peak ?? '-'}, ${i.patches ?? 0} patches, sync ${i.sync ?? '-'}  (${r.ms} ms)`;
+  $('status').textContent = `${hint}\ntry ${tries}: grid ${i.cell ?? '-'} px at ${i.angle ?? '-'}°, peaks ${i.peak ?? '-'}, ${i.patches ?? 0} patches, sync ${i.sync ?? '-'}  (${r.ms} ms)` + (summary ? '\n' + summary : '');
 }
 function loop() {
   if (!running) return;
@@ -72,11 +86,13 @@ function loop() {
     const W = v.videoWidth, H = v.videoHeight;
     if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
     cx.drawImage(v, 0, 0, W, H);
+    const n = log.length;                                    // which trial this frame belongs to
     ask(p, cx.getImageData(0, 0, W, H).data.buffer, W, H, { S: 512, tries: 2, live: true, reset: p.fresh }).then(r => {   // quick centre square, added up over frames
       p.busy = false;
-      if (!running) return;
-      if (r.text) return found(r, `camera, ${((performance.now() - t0) / 1000).toFixed(1)} s`);
-      say(r);
+      if (!running || n !== log.length) return;              // a frame from before the last trial ended
+      if (r.text) { if (!TRIALS) return found(r, `camera, ${((performance.now() - t0) / 1000).toFixed(1)} s`); if (trial(r)) return; }
+      else if (TRIALS && performance.now() - t0 > LIMIT * 1000) { if (trial(null)) return; }
+      else say(r);
     });
     p.fresh = false;
   }

@@ -16,7 +16,7 @@ Ripplink hides the link inside the photo itself, as a faint ripple your eye does
 Point a phone camera at the photo and the link pops up, ready to open.
 
 - **No app.** The reader is a web page. It runs in Safari or Chrome on the phone.
-- **No AI model.** No neural network, no training, no weights to download. It's plain signal processing: an FFT, a grid tracker and Reed–Solomon error correction, in one 28 KB JavaScript file (10 KB gzipped).
+- **No AI model.** No neural network, no training, no weights to download. It's plain signal processing: an FFT, a grid tracker and Reed–Solomon error correction, in one 38 KB JavaScript file (13 KB gzipped).
 - **No server.** The photo never leaves your device. Hiding and reading both happen in the browser.
 - **Up to 61 bytes.** That's a full link like `https://github.com/wantedvikas/ripplink?from=poster`, or a short note.
 
@@ -60,6 +60,7 @@ Reed–Solomon over GF(256) fixes up to **16 wrong bytes out of 94**.
 Every camera frame goes through these steps in a Web Worker:
 
 1. **Find the grid.** Take the middle 512 × 512 px, run an FFT, and keep a ring of frequencies around the cell size. Squaring that signal turns the plaid into a clean lattice of peaks, whatever bits it carries. A second FFT finds the two strongest peaks at 90° to each other. They give the cell size and the angle. Each pixel is first divided by its local energy, so the photo's own edges can't drown the ripple out.
+   If the phone is turned, the cells are bigger on one side than the other and the peaks smear. Then the reader also cuts the square into 25 small tiles, and tries perspectives until their spectra line up into sharp peaks again. That gives a perspective map to start from.
 2. **Find where the cells start.** Try 8 × 8 sub-cell offsets and keep the one where all the tiles agree with each other (photo detail never does), then refine it to 1/64 of a cell.
 3. **Follow the grid outwards**, ring by ring, matching each patch against the tile read so far. After each ring it refits a perspective map (a homography), so a tilted phone stays on the cells.
 4. **Fold** every cell into one 28 × 28 tile.
@@ -72,7 +73,7 @@ On a live camera, the reader also averages the spectrum over recent frames and a
 All measured, not estimated.
 
 **Bench** (`node bench.mjs`): the sample selfie with a 61-byte link, through 10 fake camera shots (scale, rotation, perspective, blur, noise, gain, JPEG).
-PSNR 39.6 dB. 8 of 10 read right:
+PSNR 39.6 dB. 9 of 10 read right:
 
 | Shot | Result |
 |---|---|
@@ -82,39 +83,55 @@ PSNR 39.6 dB. 8 of 10 read right:
 | Phone held sideways | ✅ |
 | Upside down | ✅ |
 | Tilted a bit | ✅ |
-| Tilted a lot (about ±6% scale across the photo) | ❌ |
+| Tilted a lot (about ±6% scale across the photo) | ✅ |
 | Soft focus | ✅ |
 | Phone-quality JPEG | ✅ |
 | Heavy JPEG + noise (WhatsApp-like) | ❌ |
 
 The plain photo without a message reads as nothing, as it should.
 
-**Real phone.** iPhone with Safari, pointed at the sample selfie on a Mac screen:
+**Phone turned** (`node bench.mjs 3 12 tilt`): the screen turned sideways in front of a simulated phone camera, 4 holds per angle.
 
-| Setup | Time to read |
-|---|---|
-| Photo shown big | **0.8 s** (3 tries) |
-| Photo shown big, another run | 4 s (5 tries) |
-| Photo shown small in a browser window | 8.7 s (66 tries) |
+| Turn | Read on the first frame | Live camera, within 8 frames |
+|---|---|---|
+| 0° | 4 / 4 | 4 / 4 |
+| 10° | 4 / 4 | 3 / 4 |
+| 20° | 3 / 4 | 3 / 4 |
+| 30° | 4 / 4 | 3 / 4 |
+| 40° | 4 / 4 | 3 / 4 |
 
-One try takes about 165–240 ms on a Mac (Chrome or Node). Hiding takes about 70 ms.
+Before the perspective search, the same test read 1 of 16 turned shots on the first frame.
+
+**Real phone.** iPhone 15 with Safari, pointed at the sample selfie on a 24-inch monitor, 10 reads in a row per setup (`read.html?trials=10`):
+
+| Setup | Read | Typical re-read |
+|---|---|---|
+| Photo shown big, about 40 cm | 10 / 10 | 0.4 s |
+| Phone turned about 20° sideways | 10 / 10 | 0.8 s |
+| Phone turned about 30° sideways | 10 / 10 | 0.8 s |
+| Phone tilted about 30° up or down | 10 / 10 | 0.8 s |
+
+Before the perspective search, the 30° setup read 0 of 10. With that earlier reader, straight-on setups at 25 cm, 70 cm, normal page size and half brightness all read 10 of 10.
+
+One try takes about 160–240 ms on a Mac mini M1 (Node) with the phone straight, and about 350 ms when it's turned and the perspective search runs. Hiding a link in a 1080 × 1440 photo takes about 120–160 ms.
 
 **Other photos** (bench, strength 3 unless noted):
 
 | Photo | PSNR | Read right |
 |---|---|---|
-| Sample selfie, outdoors | 39.6 dB | 8 / 10 |
-| Bright 3D render | 42.8 dB | 9 / 10 |
-| Flat-lay on grey | 41.2 dB | 8 / 10 |
-| Dark close-up full of detail, strength 3 | 38.8 dB | 3 / 10 |
-| Same, strength 5 | 35.3 dB | 7 / 10 |
+| Sample selfie, outdoors | 39.6 dB | 9 / 10 |
+| Bright 3D render | 42.9 dB | 9 / 10 |
+| Flat-lay on grey | 41.3 dB | 9 / 10 |
+| Dark close-up full of detail, strength 3 | 38.8 dB | 4 / 10 |
+| Same, strength 5 | 35.3 dB | 9 / 10 |
 
 ## Limits
 
 - **61 bytes.** Hindi and other non-Latin text works (UTF-8), but each Devanagari letter takes 3 bytes, so about 18 letters fit.
 - **Heavy JPEG breaks it.** Share the PNG, or show the photo on a screen.
 - **Dark, busy photos need more strength** (Settings → Strength 4–5), which adds a faint grain.
-- **Fill the camera view.** A photo that's small on the screen takes longer, as the table shows.
+- **Fill the camera view.** A photo that's small on the screen takes longer.
+- **A turned phone is slower.** It reads, but often takes a few frames more than straight on. Turns past about 40° haven't been tested.
 - **Tested on screens only.** Printed paper hasn't been tested yet.
 - **Not a security feature.** Anyone with the reader can read the message. It's a hidden link, not a secret.
 
@@ -140,7 +157,7 @@ The idea, yes. This exact thing, as far as I could find, no.
 
 What that means in practice:
 
-1. **No AI model.** StegaStamp and TrustMark need a trained network (and the weights to download). Ripplink is an FFT, a grid tracker and Reed–Solomon, in one 28 KB file. You can read every line of it, and it runs on any phone browser.
+1. **No AI model.** StegaStamp and TrustMark need a trained network (and the weights to download). Ripplink is an FFT, a grid tracker and Reed–Solomon, in one 38 KB file. You can read every line of it, and it runs on any phone browser.
 2. **A full link fits.** 61 bytes holds a real URL like `https://github.com/wantedvikas/ripplink?from=poster`. StegaStamp holds about 7 characters, so a link has to be a short ID that a server looks up.
 3. **Nothing to install, both ways.** Hiding and reading are two web pages. The photo never leaves your device.
 4. **Fast.** An iPhone read it from a screen in 0.8 s in our test.
@@ -184,6 +201,7 @@ node bench.mjs                  # sample photo, strength 3, cell 12 px
 node bench.mjs 4 12             # strength 4
 PHOTO=my.jpg MSG="hello" node bench.mjs
 node bench.mjs 3 12 multi       # live-camera mode: weak frames added up
+node bench.mjs 3 12 tilt        # phone turned 0–40°
 ```
 
 ## Files
