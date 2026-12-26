@@ -32,7 +32,7 @@ Point a phone camera at the photo and the link pops up, ready to open.
 
 To hide your own message: **Use another photo**, type the message, **Hide message**, then **Download PNG** or **Show big for the phone**.
 
-Save the result as PNG. A heavy JPEG (like WhatsApp's) wipes most of the ripple out.
+Save the result as PNG. In one test the photo still read after it was sent on WhatsApp as a normal photo, but a heavy JPEG can wipe the ripple out. To print it, set **Settings → Strength 5** first.
 
 ### UPI payment links
 
@@ -101,9 +101,13 @@ PSNR 39.6 dB. 9 of 10 read right:
 | Tilted a lot (about ±6% scale across the photo) | ✅ |
 | Soft focus | ✅ |
 | Phone-quality JPEG | ✅ |
-| Heavy JPEG + noise (WhatsApp-like) | ❌ |
+| Heavy JPEG + noise | ❌ |
 
 The plain photo without a message reads as nothing, as it should.
+
+**Real WhatsApp.** The sample photo sent on WhatsApp as a normal photo, then shown on a Mac screen: the iPhone read the link in 5.6 s with 0 of 94 bytes to fix (one test).
+
+**Print, first test.** The sample photo made at Strength 5, printed on paper and read with an iPhone 15 (`read.html?trials=10`): 4 of 10 reads, median 8.0 s, slowest 10.2 s, with 1–11 of 94 bytes fixed by Reed–Solomon. The same photo at the default strength didn't read from paper. Print works only some of the time so far.
 
 **Phone turned** (`node bench.mjs 3 12 tilt`): the screen turned sideways in front of a simulated phone camera, 4 holds per angle.
 
@@ -147,7 +151,7 @@ One try takes about 160–240 ms on a Mac mini M1 (Node) with the phone straight
 - **Dark, busy photos need more strength** (Settings → Strength 4–5), which adds a faint grain.
 - **Fill the camera view.** A photo that's small on the screen takes longer.
 - **A turned phone is slower.** It reads, but often takes a few frames more than straight on. Turns past about 40° haven't been tested.
-- **Tested on screens only.** Printed paper hasn't been tested yet.
+- **Print is weak so far.** The first print test read 4 of 10 times at Strength 5, in about 8 s. Screens work much better.
 - **Not a security feature.** Anyone with the reader can read the message. It's a hidden link, not a secret.
 - **Check who you pay.** Anyone can hide their own UPI link in a photo, the same as with a printed UPI QR. Before you enter your PIN, check the name your UPI app shows.
 
@@ -177,7 +181,7 @@ What that means in practice:
 2. **A full link fits.** 61 bytes holds a real URL like `https://github.com/wantedvikas/ripplink?from=poster`. StegaStamp holds about 7 characters, so a link has to be a short ID that a server looks up.
 3. **Nothing to install, both ways.** Hiding and reading are two web pages. The photo never leaves your device.
 4. **Fast.** An iPhone read it from a screen in 0.8 s in our test.
-5. **Honest about where it stops.** StegaStamp is built and tested for printed photos in real-world light. Ripplink has only been tested on screens so far. See [Limits](#limits).
+5. **Honest about where it stops.** StegaStamp is built and tested for printed photos in real-world light. Ripplink is tested on screens, and its first print test read only 4 of 10 times. See [Limits](#limits).
 
 ## Can it replace a QR code?
 
@@ -194,8 +198,8 @@ A QR code works because every camera knows how to read it. But it costs you a bl
 **Where QR still wins:**
 
 - **Camera apps read QR codes on their own.** For Ripplink you first open the reader page. If a camera app or a browser built the reader in, it would work like QR, but that's not the case today.
-- **Print and distance.** QR works on paper and from far away. Ripplink hasn't been tested on print yet.
-- **Heavy compression.** QR survives a WhatsApp photo. Ripplink doesn't; share the PNG.
+- **Print and distance.** QR works on paper and from far away. Ripplink's first print test read 4 of 10 times.
+- **Heavy compression.** QR survives almost any compression. Ripplink read a WhatsApp photo in one test, but a heavy JPEG can break it, so share the PNG when you can.
 - **More data.** QR holds up to 2,953 bytes. Ripplink holds 61.
 
 So Ripplink isn't a drop-in QR killer yet. It's a step towards photos that carry their own link without showing a square, in a form anyone can run and check.
