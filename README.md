@@ -7,6 +7,7 @@
 <p align="center">
   <a href="https://x.com/vikasfrontend"><img src="https://img.shields.io/badge/@vikasfrontend-000000?style=flat-square&logo=x&logoColor=white" alt="Vikas Ghodke on X"></a>
   <a href="https://wantedvikas.github.io/ripplink/"><img src="https://img.shields.io/badge/live%20demo-try%20it-7EE0A1?style=flat-square" alt="Live demo"></a>
+  <a href="https://doi.org/10.5281/zenodo.25654826"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25654826.svg" alt="Paper DOI 10.5281/zenodo.25654826"></a>
 </p>
 
 <p align="center"><img src="docs/hero.png" width="800" alt="The same photo three times: the original, the photo with a link hidden inside, and the hidden ripple made 12 times louder"></p>
@@ -20,7 +21,7 @@ Point a phone camera at the photo and the link pops up, ready to open.
 - **No server.** The photo never leaves your device. Hiding and reading both happen in the browser.
 - **Up to 61 bytes.** That's a full link like `https://github.com/wantedvikas/ripplink?from=poster`, or a short note.
 
-[Why it's different](#why-ripplink-is-different) · [Can it replace a QR code?](#can-it-replace-a-qr-code)
+[Why it's different](#why-ripplink-is-different) · [Can it replace a QR code?](#can-it-replace-a-qr-code) · [Paper](https://doi.org/10.5281/zenodo.25654826)
 
 ## Try it
 
@@ -233,6 +234,20 @@ node bench.mjs 3 12 tilt        # phone turned 0–40°
 | `docs/make-hero.html` | Draws `docs/hero.png` |
 
 The QR code on the hide page uses the [qrcode](https://www.npmjs.com/package/qrcode) package from a CDN. `core.js` and the reader have no dependencies.
+
+## Paper
+
+The method, the bench and the phone tests are written up in a preprint on Zenodo: [doi.org/10.5281/zenodo.25654826](https://doi.org/10.5281/zenodo.25654826).
+
+```bibtex
+@misc{ghodke2026ripplink,
+  author    = {Ghodke, Vikas},
+  title     = {Ripplink: Camera-Readable Hidden Links in Photographs with Classical Signal Processing in the Browser},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.25654826}
+}
+```
 
 ## License
 
