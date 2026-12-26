@@ -100,7 +100,17 @@ function count() {
 $('msg').oninput = count; count();
 $('sv').textContent = $('strength').value; $('strength').oninput = () => ($('sv').textContent = $('strength').value);
 $('pick').onclick = () => $('file').click();
-$('file').onchange = () => { const f = $('file').files[0]; if (f) load(URL.createObjectURL(f)); };
+$('file').onchange = async () => {
+  const f = $('file').files[0]; $('file').value = '';         // so picking the same file again still works
+  if (!f) return;
+  $('status').textContent = 'Opening the photo…';
+  try { await load(URL.createObjectURL(f)); }
+  catch {                                                      // Chrome and Firefox can't open HEIC, the iPhone's default photo format
+    $('status').textContent = /\.hei[cf]$/i.test(f.name) || /hei[cf]/i.test(f.type)
+      ? 'This browser can\'t open HEIC photos (the iPhone\'s default format). Use a JPG or PNG, or open this page in Safari.'
+      : `Couldn't open "${f.name}". Use a JPG, PNG or WebP photo.`;
+  }
+};
 $('go').onclick = () => {
   const t0 = performance.now();
   out = embed(src.data, W, H, $('msg').value, { strength: +$('strength').value, P: +$('cell').value });
