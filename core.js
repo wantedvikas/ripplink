@@ -496,6 +496,7 @@ export function decode(g, W, H, o = {}) {
   return last;
 }
 
+const NUDGE = [0.99, 1.01], QNUDGE = [-3e-5, 3e-5], ROUNDS = 2;   // grid nudges in readGrid step 1 (wider or finer sets read no more print frames)
 function readGrid(g, W, H, L, o) {
   const { E1, E2 } = L, read = cellReader(g, W, H), cx = W / 2, cy = H / 2, STEP = 8, HALF = 4;
   const patch = (M, a0, b0, r, du, dv) => { let s = 0, n = 0; for (let b = b0 - r; b <= b0 + r; b++) for (let a = a0 - r; a <= a0 + r; a++) { const c = read(M, a + du, b + dv); if (c === c) { s += Math.abs(c); n++; } } return n > (2 * r + 1) ** 2 / 2 ? s / n : NaN; };
@@ -506,14 +507,29 @@ function readGrid(g, W, H, L, o) {
     const G = [B[0], B[1], 0, B[2], B[3], 0, q0, q1, 1], I = inv3(G);
     M = [I[0] + cx * I[6], I[1] + cx * I[7], I[2] + cx * I[8], I[3] + cy * I[6], I[4] + cy * I[7], I[5] + cy * I[8], I[6], I[7], I[8]];
   }
-  const R2 = 24, agree = (u, v) => {
+  const R2 = 24, agree = (u, v, Mx = M) => {
     const F = new Float32Array(CELLS), cnt = new Float32Array(CELLS); let e = 0;
-    for (let b = -R2; b <= R2; b++) for (let a = -R2; a <= R2; a++) { const c = read(M, a + u, b + v); if (c === c) { const k = md(b) * TILE + md(a); F[k] += c; cnt[k]++; e += c * c; } }
+    for (let b = -R2; b <= R2; b++) for (let a = -R2; a <= R2; a++) { const c = read(Mx, a + u, b + v); if (c === c) { const k = md(b) * TILE + md(a); F[k] += c; cnt[k]++; e += c * c; } }
     let coh = 0; for (let k = 0; k < CELLS; k++) if (cnt[k]) coh += (F[k] * F[k]) / cnt[k];
     return e ? coh / e : 0;
   };
   for (let u = 0; u < 1; u += 1 / 8) for (let v = 0; v < 1; v += 1 / 8) { const s = agree(u, v); if (s > bs) { bs = s; bu = u; bv = v; } }
-  for (let step = 1 / 32; step > 1 / 100; step /= 2) { const u0 = bu, v0 = bv; for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) { const s = agree(u0 + i * step, v0 + j * step); if (s > bs) { bs = s; bu = u0 + i * step; bv = v0 + j * step; } } }
+  const fine = (Mx, u, v, s0) => { let bu = u, bv = v, bs = s0; for (let step = 1 / 32; step > 1 / 100; step /= 2) { const u0 = bu, v0 = bv; for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) { const s = agree(u0 + i * step, v0 + j * step, Mx); if (s > bs) { bs = s; bu = u0 + i * step; bv = v0 + j * step; } } } return [bu, bv, bs]; };
+  [bu, bv, bs] = fine(M, bu, bv, bs);
+  // The FFT measures a weak print's cell size only to 1-3%, and 1% off already drifts a quarter cell across this area.
+  // So also try the size a little bigger and smaller, and keep the one whose tiles agree best.
+  const M0start = M, size = (Mx, k) => [Mx[0] * k, Mx[1] * k, Mx[2], Mx[3] * k, Mx[4] * k, Mx[5], Mx[6] * k, Mx[7] * k, Mx[8]];   // M · diag(k, k, 1): cells k times bigger, same centre and tilt
+  const tilt = (Mx, d0, d1) => {                             // tilt q changed by (d0, d1) per camera px: M · [[1,0,0],[0,1,0],[-d·E1, -d·E2, 1]]
+    const r0 = d0 * E1[0] + d1 * E1[1], r1 = d0 * E2[0] + d1 * E2[1];
+    return [Mx[0] - Mx[2] * r0, Mx[1] - Mx[2] * r1, Mx[2], Mx[3] - Mx[5] * r0, Mx[4] - Mx[5] * r1, Mx[5], Mx[6] - Mx[8] * r0, Mx[7] - Mx[8] * r1, Mx[8]];
+  };
+  // both nudges keep the centre where it is, so the cell phase found above still holds: one score each, refine at the end
+  const tryM = Mk => { const s = agree(bu, bv, Mk); if (s > bs) { bs = s; M = Mk; return true; } return false; };
+  for (let round = 0; round < ROUNDS; round++) {
+    const M0 = M; for (const k of NUDGE) tryM(size(M0, k));
+    if (L.q) { const M1 = M; for (const d of QNUDGE) { tryM(tilt(M1, d, 0)) || tryM(tilt(M1, 0, d)); } }
+  }
+  if (M !== M0start) [bu, bv, bs] = fine(M, bu, bv, bs);
   M = shift(M, bu, bv);
   // 2. follow the grid outwards ring by ring, refitting the map, so a tilted phone stays on the cells.
   //    A patch is matched against the tile read so far (sign and all), so plain background or photo detail can't fool it.

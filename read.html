@@ -41,7 +41,7 @@
 const $ = id => document.getElementById(id), v = $('v'), cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
 // Two readers take turns on camera frames. One reads the frame as it is, the other a 1.75x smaller copy:
 // that one finds the grid better up close and on paper, the first one far away and with the phone turned a lot.
-const pool = [1, 1.75].map(scale => ({ w: new Worker(new URL('./worker.js?v=7', import.meta.url), { type: 'module' }), busy: false, fresh: true, scale }));
+const pool = [1, 1.75].map(scale => ({ w: new Worker(new URL('./worker.js?v=8', import.meta.url), { type: 'module' }), busy: false, fresh: true, scale }));
 let running = false, tries = 0, t0 = 0, tries0 = 0;
 // ?trials=10: measure. Reads again and again, logs the time of each read (15 s with no read counts as a miss), then shows a summary.
 const TRIALS = +new URLSearchParams(location.search).get('trials') || 0, LIMIT = 15, log = [];
