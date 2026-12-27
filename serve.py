@@ -2,7 +2,7 @@
 python3 serve.py [port]   default 8821. Needs openssl.
 The certificate is made fresh in a temp folder at every start, so no key is kept on disk.
 /phone-url.txt answers with the reader's https address, so the hide page can show it as a QR code."""
-import functools, http.server, os, socket, ssl, subprocess, sys, tempfile, threading
+import functools, http.server, os, socket, ssl, subprocess, sys, tempfile, threading, time
 
 here = os.path.dirname(os.path.abspath(__file__))
 port = int(sys.argv[1]) if len(sys.argv) > 1 else 8821
@@ -17,6 +17,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Content-Type", "text/plain"); self.send_header("Content-Length", str(len(body))); self.end_headers()
             self.wfile.write(body); return
         super().do_GET()
+    def do_POST(self):                                             # read.html?save=1 sends camera frames here (PNG), saved in _local/frames/ for offline tests
+        n = int(self.headers.get("Content-Length", 0))
+        if self.path.split("?")[0] != "/frame" or not 0 < n < 30_000_000:
+            self.send_error(400); return
+        d = os.path.join(here, "_local", "frames", time.strftime("%Y%m%d-%H%M")); os.makedirs(d, exist_ok=True)
+        name = os.path.join(d, f"frame-{len(os.listdir(d)) + 1:03d}.png")
+        with open(name, "wb") as f: f.write(self.rfile.read(n))
+        print("saved", name, flush=True)
+        self.send_response(204); self.end_headers()
 handler = functools.partial(Handler, directory=here)
 
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

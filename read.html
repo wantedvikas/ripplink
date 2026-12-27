@@ -39,12 +39,30 @@
 </div>
 <script type="module">
 const $ = id => document.getElementById(id), v = $('v'), cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
-// Two readers take turns on camera frames, so twice as many frames get read each second.
-const pool = [0, 1].map(() => ({ w: new Worker(new URL('./worker.js?v=5', import.meta.url), { type: 'module' }), busy: false, fresh: true }));
+// Two readers take turns on camera frames. One reads the frame as it is, the other a 1.75x smaller copy:
+// that one finds the grid better up close and on paper, the first one far away and with the phone turned a lot.
+const pool = [1, 1.75].map(scale => ({ w: new Worker(new URL('./worker.js?v=7', import.meta.url), { type: 'module' }), busy: false, fresh: true, scale }));
 let running = false, tries = 0, t0 = 0, tries0 = 0;
 // ?trials=10: measure. Reads again and again, logs the time of each read (15 s with no read counts as a miss), then shows a summary.
 const TRIALS = +new URLSearchParams(location.search).get('trials') || 0, LIMIT = 15, log = [];
 let summary = '';
+// ?save=1 (only with serve.py on a computer): sends 60 camera frames, one every 0.7 s, as PNG to /frame for offline tests. Reading goes on as usual.
+const SAVE = new URLSearchParams(location.search).has('save'), sv = document.createElement('canvas');
+let saved = 0;
+async function saveFrames() {
+  while (saved < 60) {
+    const t = performance.now();
+    if (v.videoWidth) {
+      sv.width = v.videoWidth; sv.height = v.videoHeight; sv.getContext('2d').drawImage(v, 0, 0);
+      const b = await new Promise(ok => sv.toBlob(ok, 'image/png'));
+      const r = await fetch('/frame', { method: 'POST', body: b }).catch(() => null);
+      if (r?.ok) saved++; else return void ($('top').textContent = 'Saving frames failed: open this page from serve.py');
+      $('top').textContent = `Saved ${saved} of 60 frames, keep pointing at the photo`;
+    }
+    await new Promise(ok => setTimeout(ok, Math.max(0, 700 - (performance.now() - t))));
+  }
+  $('top').textContent = 'All 60 frames saved';
+}
 function trial(r) {
   const s = (performance.now() - t0) / 1000;
   log.push(r ? { s, tries: tries - tries0, fixed: r.info.fixedBytes } : { s: null });
@@ -103,7 +121,7 @@ function loop() {
     if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
     cx.drawImage(v, 0, 0, W, H);
     const n = log.length;                                    // which trial this frame belongs to
-    ask(p, cx.getImageData(0, 0, W, H).data.buffer, W, H, { S: 512, tries: 2, live: true, reset: p.fresh }).then(r => {   // quick centre square, added up over frames
+    ask(p, cx.getImageData(0, 0, W, H).data.buffer, W, H, { S: 512, tries: 2, live: true, reset: p.fresh, scale: p.scale }).then(r => {   // quick centre square, added up over frames
       p.busy = false;
       if (!running || n !== log.length) return;              // a frame from before the last trial ended
       if (r.text) { if (!TRIALS) return found(r, `camera, ${((performance.now() - t0) / 1000).toFixed(1)} s`); if (trial(r)) return; }
@@ -120,6 +138,7 @@ $('start').onclick = async () => {
     v.srcObject = s; await v.play();
     $('start').textContent = 'Camera on'; $('start').disabled = true;
     running = true; t0 = performance.now(); loop();
+    if (SAVE) saveFrames();
   } catch (e) { $('status').textContent = 'Camera did not start: ' + e.message; }
 };
 $('again').onclick = () => { $('found').style.display = 'none'; if (v.srcObject) { running = true; for (const p of pool) p.fresh = true; t0 = performance.now(); loop(); } };

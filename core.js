@@ -35,25 +35,34 @@ export function rsEncode(msg) {
   return out;
 }
 
-export function rsDecode(r) {                                // returns the corrected codeword, or null
-  const n = RS_N, ns = RS_N - RS_K, c = Uint8Array.from(r);
+// er: byte positions known to be unreliable (erasures). Fixes e wrong bytes plus f erasures when 2e + f <= 32.
+export function rsDecode(r, er = []) {                       // returns the corrected codeword, or null
+  const n = RS_N, ns = RS_N - RS_K, c = Uint8Array.from(r), f = er.length;
   const syn = w => { const S = new Uint8Array(ns); for (let j = 0; j < ns; j++) { let v = 0; for (let i = 0; i < n; i++) v = mul(v, EXP[j]) ^ w[i]; S[j] = v; } return S; };
   const S = syn(c);
   if (S.every(v => !v)) return c;
-  let C = [1], B = [1], L = 0, m = 1, b = 1;                 // Berlekamp–Massey, lowest power first
-  for (let k = 0; k < ns; k++) {
-    let d = S[k];
-    for (let i = 1; i <= L; i++) d ^= mul(C[i] || 0, S[k - i]);
+  if (f > ns) return null;
+  let G = [1];                                               // erasure locator Γ(x) = Π (1 + X·x), X = α^power of each erased byte
+  for (const i of er) { const X = EXP[n - 1 - i], t = [...G, 0]; for (let j = 0; j < G.length; j++) t[j + 1] ^= mul(G[j], X); G = t; }
+  const Q = new Uint8Array(ns);                              // Forney syndromes: S·Γ mod x^ns; from index f on they see the errors only
+  for (let i = 0; i < ns; i++) for (let j = 0; j <= i && j < G.length; j++) Q[i] ^= mul(G[j], S[i - j]);
+  let C = [1], B = [1], L = 0, m = 1, b = 1;                 // Berlekamp–Massey on Q[f..], lowest power first
+  for (let k = 0; k < ns - f; k++) {
+    let d = Q[f + k];
+    for (let i = 1; i <= L; i++) d ^= mul(C[i] || 0, Q[f + k - i]);
     if (!d) { m++; continue; }
-    const T = C.slice(), f = mul(d, inv(b));
+    const T = C.slice(), u = mul(d, inv(b));
     while (C.length < B.length + m) C.push(0);
-    for (let i = 0; i < B.length; i++) C[i + m] ^= mul(f, B[i]);
+    for (let i = 0; i < B.length; i++) C[i + m] ^= mul(u, B[i]);
     if (2 * L <= k) { L = k + 1 - L; B = T; b = d; m = 1; } else m++;
   }
-  if (2 * L > ns) return null;
+  if (2 * L + f > ns) return null;
+  const P = new Array(C.length + G.length - 1).fill(0);     // errata locator: errors x erasures
+  for (let i = 0; i < C.length; i++) for (let j = 0; j < G.length; j++) P[i + j] ^= mul(C[i] || 0, G[j]);
+  C = P;
   const pos = [];                                            // Chien: error at power e when Λ(α^-e) = 0
   for (let e = 0; e < n; e++) { const xi = EXP[(255 - e) % 255]; let v = 0; for (let i = C.length - 1; i >= 0; i--) v = mul(v, xi) ^ (C[i] || 0); if (!v) pos.push(e); }
-  if (pos.length !== L) return null;
+  if (pos.length !== L + f) return null;
   const O = new Uint8Array(ns);                              // Ω = S·Λ mod x^ns
   for (let i = 0; i < ns; i++) for (let j = 0; j <= i && j < C.length; j++) O[i] ^= mul(C[j], S[i - j]);
   for (const e of pos) {                                     // Forney: Y = X·Ω(X⁻¹)/Λ'(X⁻¹)
@@ -114,6 +123,9 @@ function combine(acc, Fs) {
   return r.text ? { ...r, frames: n + 1 } : null;
 }
 
+// How many of the least sure bytes to mark as unknown, tried in turn. Each erasure costs half a fixable error, and 12 of the
+// 32 extra bytes stay as a check, so a wrong lineup or a photo without a message doesn't turn into a wrong link.
+const ERASE = [0, 4, 8, 12, 16, 20];
 export function readTile(F) {
   let rms = 0; for (const v of F) rms += v * v; rms = Math.sqrt(rms / CELLS) || 1;
   const tries = [];
@@ -128,15 +140,19 @@ export function readTile(F) {
   }
   tries.sort((p, q) => q.s - p.s);
   for (const t of tries.slice(0, 48)) {                      // the right lineup has a clearly high sync score; the rest is noise
-    const code = new Uint8Array(RS_N);
+    const code = new Uint8Array(RS_N), rel = new Float32Array(RS_N).fill(Infinity);
     for (let k = 0; k < RS_N * 8; k++) {
       const p = PERM[NSYNC + k], v = t.G[md(((p / TILE) | 0) + t.dy) * TILE + md((p % TILE) + t.dx)];
       if ((v > 0 ? 1 : 0) ^ WHITE[k]) code[k >> 3] |= 128 >> (k & 7);
+      rel[k >> 3] = Math.min(rel[k >> 3], Math.abs(v));      // a byte is as sure as its least sure bit
     }
-    const ok = rsDecode(code);
-    if (!ok || ok[0] > MAX_BYTES) continue;
-    let fixed = 0; for (let i = 0; i < RS_N; i++) if (ok[i] !== code[i]) fixed++;
-    try { return { text: new TextDecoder('utf-8', { fatal: true }).decode(ok.subarray(1, 1 + ok[0])), sync: t.s, rot: t.r, fixedBytes: fixed }; } catch { /* not text, keep trying */ }
+    const weak = [...rel.keys()].sort((i, j) => rel[i] - rel[j]);
+    for (const f of ERASE) {                                 // then mark more and more of the least sure bytes as unknown
+      const ok = rsDecode(code, weak.slice(0, f));
+      if (!ok || ok[0] > MAX_BYTES || ok.subarray(1 + ok[0], RS_K).some(v => v)) continue;   // the hide side pads short messages with zeros
+      let fixed = 0; for (let i = 0; i < RS_N; i++) if (ok[i] !== code[i]) fixed++;
+      try { return { text: new TextDecoder('utf-8', { fatal: true }).decode(ok.subarray(1, 1 + ok[0])), sync: t.s, rot: t.r, fixedBytes: fixed, erased: f }; } catch { /* not text, keep trying */ }
+    }
   }
   return { text: null, sync: tries[0].s };
 }
@@ -155,6 +171,19 @@ function boxMean(a, W, H, r) {
     out[y * W + x] = (I[y1 * (W + 1) + x1] - I[y0 * (W + 1) + x1] - I[y1 * (W + 1) + x0] + I[y0 * (W + 1) + x0]) / ((x1 - x0) * (y1 - y0));
   }
   return out;
+}
+
+// Shrinks by k >= 1: each new pixel is the area-weighted mean of a k x k square of old ones.
+export function shrink(g, W, H, k) {
+  const w = Math.floor(W / k), h = Math.floor(H / k), out = new Float32Array(w * h);
+  const span = n => Array.from({ length: n }, (_, i) => { const a = i * k, b = a + k, ws = []; for (let j = Math.floor(a); j < Math.ceil(b); j++) ws.push(j, Math.min(b, j + 1) - Math.max(a, j)); return ws; });
+  const X = span(w), Y = span(h);
+  for (let y = 0; y < h; y++) { const Yy = Y[y]; for (let x = 0; x < w; x++) {
+    const Xx = X[x]; let s = 0;
+    for (let i = 0; i < Yy.length; i += 2) { const row = Yy[i] * W; let r = 0; for (let j = 0; j < Xx.length; j += 2) r += Xx[j + 1] * g[row + Xx[j]]; s += Yy[i + 1] * r; }
+    out[y * w + x] = s / (k * k);
+  } }
+  return [out, w, h];
 }
 
 // ---------- hide ----------
@@ -210,9 +239,8 @@ function fft2(re, im, S) {
 // Finds the cell grid in the centre S x S square. Returns grid guesses [{ E1, E2, pk }] (cell vectors in camera px), best first.
 // Per size band: keep only detail near the ripple's frequency, square it, even out busy and flat areas,
 // then the FFT of that shows the cell grid as peaks.
-// acc (optional, live camera): keeps a running average of each band's spectrum over recent frames, so camera noise fades
-// and the grid's peaks stay (they don't move when the hand shakes a little).
-export function lattice(g, W, H, S, dbg, acc) {
+// No memory across frames: a hand-held phone moves the grid between frames, and averaged spectra smeared the peaks.
+export function lattice(g, W, H, S, dbg) {
   const x0 = (W - S) >> 1, y0 = (H - S) >> 1, N = S * S;
   const han = Float64Array.from({ length: S }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / S));
   const Cr = new Float64Array(N), Ci = new Float64Array(N);
@@ -222,7 +250,6 @@ export function lattice(g, W, H, S, dbg, acc) {
   const out = [], tilted = [], weak = [];
   let band = 0;
   for (let p0 = 4.5; p0 < 16; p0 *= 1.45, band++) {          // cells of p0 .. 1.45·p0 camera px
-    if (acc?.band != null && band !== acc.band) continue;    // live: the grid was found in this band a moment ago, skip the others
     const mask = bandMask(S, p0), re = new Float64Array(N), im = new Float64Array(N);
     for (let i = 0; i < N; i++) { const m = mask[i]; if (m) { re[i] = Cr[i] * m; im[i] = -Ci[i] * m; } }
     fft2(re, im, S);                                         // back to pixels (conjugate trick; only the real part is used)
@@ -234,7 +261,6 @@ export function lattice(g, W, H, S, dbg, acc) {
     for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) re[y * S + x] = (re[y * S + x] - mean) * han[x] * han[y];
     fft2(re, im, S);
     let M = new Float32Array(N); for (let i = 0; i < N; i++) M[i] = re[i] * re[i] + im[i] * im[i];
-    if (acc) { const key = `${S}:${band}`, prev = acc[key]; if (prev) for (let i = 0; i < N; i++) M[i] = prev[i] = prev[i] * 0.65 + M[i] * 0.35; else acc[key] = M.slice(); }
     for (let i = 0; i < N; i++) M[i] = Math.sqrt(M[i]);
     const at = (kx, ky) => M[md2(ky, S) * S + md2(kx, S)];
     const pk = (kx, ky) => {                                 // how far the peak stands above its surroundings, in their own spread (averaging frames shrinks the spread)
@@ -280,7 +306,7 @@ export function lattice(g, W, H, S, dbg, acc) {
     out.push({ E1, E2, pk: [best.p.pk, best.q.pk], s: best.s, band });
     if (dbg) (dbg.bands ??= []).push({ p0: +p0.toFixed(1), top: top.slice(0, 4).map(c => [c.kx, c.ky, +c.pk.toFixed(1)]), pick: [best.p.kx, best.p.ky, best.q.kx, best.q.ky] });
   }
-  if (dbg?.forceTilt || !weak.some(w => w.pk >= 6)) for (const w of acc && weak.length > 1 ? [weak[(acc.tb = ((acc.tb ?? -1) + 1) % weak.length)]] : weak) { const t = tiltLattice(w.R0, S, w.p0, w.band, acc); if (t) tilted.push(t); }
+  if (dbg?.forceTilt || !weak.some(w => w.pk >= 6)) for (const w of weak) { const t = tiltLattice(w.R0, S, w.p0, w.band); if (t) tilted.push(t); }
   return [...out.sort((p, q) => q.s - p.s), ...tilted.sort((p, q) => q.s - p.s)];
 }
 
@@ -291,7 +317,7 @@ export function lattice(g, W, H, S, dbg, acc) {
 // f(x) = ((1 + q·x) f0 - q (x·f0)) / (1 + q·x)^2, with f0 the frequency at the centre.
 const TT = 128, TOFF = [-192, -96, 0, 96, 192], HANT = Float64Array.from({ length: TT }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / TT));
 const QSTEP = [2.4e-4, 0.8e-4, 0.3e-4], QMAX = 7.5e-4;   // q up to 7.5e-4/px is about a 45° turn on a phone camera
-function tiltLattice(R0, S, p0, band, acc) {
+function tiltLattice(R0, S, p0, band) {
   if (!R0) return null;
   const tiles = [];
   for (const oy of TOFF) for (const ox of TOFF) {
@@ -300,7 +326,6 @@ function tiltLattice(R0, S, p0, band, acc) {
     for (let y = 0; y < TT; y++) for (let x = 0; x < TT; x++) re[y * TT + x] = (R0[(y0 + y) * S + x0 + x] - m) * HANT[x] * HANT[y];
     fft2(re, im, TT);
     const P = new Float32Array(TT * TT); for (let i = 0; i < P.length; i++) P[i] = re[i] * re[i] + im[i] * im[i];
-    if (acc) { const key = `${S}:${band}:t${tiles.length}`, prev = acc[key]; if (prev) for (let i = 0; i < P.length; i++) P[i] = prev[i] = prev[i] * 0.65 + P[i] * 0.35; else acc[key] = P.slice(); }
     let sum = 0; for (let i = 0; i < P.length; i++) sum += Math.sqrt(P[i]);
     const SP = new Float32Array(TT * TT), k = P.length / (sum || 1);  // every tile counts the same, busy or not
     for (let y = 0; y < TT; y++) for (let x = 0; x < TT; x++) SP[(y ^ 64) * TT + (x ^ 64)] = Math.sqrt(P[y * TT + x]) * k;   // centre-shifted: bin k sits at k + 64
@@ -446,20 +471,24 @@ function fitMap(pts, persp) {
 }
 
 // g: luminance Float32Array W x H (a camera frame or photo). Returns { text, info }.
-const QMIN = 4.5;
+const QMIN = 3.5;                                            // live: a grid weaker than this is skipped, so the next frame comes sooner (print peaks are often 4-5)
 export function decode(g, W, H, o = {}) {
+  if (o.scale > 1) {                                         // read a shrunk copy: the same square then holds more cells, which finds the grid better up close (print)
+    const [s, w, h] = shrink(g, W, H, o.scale), r = decode(s, w, h, { ...o, scale: 1 });
+    if (r.info?.cell) r.info.cell = +(r.info.cell * o.scale).toFixed(2);   // back to camera px
+    return r;
+  }
   const big = Math.min(W, H) >= 1024 ? 1024 : Math.min(W, H) >= 512 ? 512 : 256;
   let last = { text: null, info: { stage: 'no ripple found' } }; const Fs = [];
   for (const S of o.S ? [o.S] : [big, 512, 256].filter((v, i, a) => v <= big && a.indexOf(v) === i)) {   // a smaller square copes better with a tilted phone
-    const Ls = lattice(g, W, H, S, null, o.acc), cand = [...Ls.filter(L => !L.q).slice(0, o.tries ?? 2), ...Ls.filter(L => L.q).slice(0, 1)];
+    const Ls = lattice(g, W, H, S), cand = [...Ls.filter(L => !L.q).slice(0, o.tries ?? 2), ...Ls.filter(L => L.q).slice(0, 1)];
     let tried = false;
     for (const L of cand) {
-      if (o.acc && Math.min(...L.pk) < (L.q ? QMIN : 4.5)) { if (!tried) last = { text: null, info: { cell: +Math.hypot(...L.E1).toFixed(2), peak: L.pk.map(v => +v.toFixed(1)) } }; continue; }   // live: no clear grid yet, take the next frame sooner
-      tried = true; if (o.acc && !L.q) o.acc.band = L.band;
+      if (o.acc && Math.min(...L.pk) < QMIN) { if (!tried) last = { text: null, info: { cell: +Math.hypot(...L.E1).toFixed(2), peak: L.pk.map(v => +v.toFixed(1)) } }; continue; }   // live: no clear grid yet, take the next frame sooner
+      tried = true;
       last = readGrid(g, W, H, L, o); if (last.text) return last;
       Fs.push(last.F);
     }
-    if (o.acc && !tried) o.acc.band = null;
   }
   if (o.acc && Fs.length) {                                  // live camera: add this frame's cell readings to the earlier ones
     const r = combine(o.acc, Fs); if (r) return { text: r.text, info: { ...last.info, sync: +r.sync.toFixed(2), fixedBytes: r.fixedBytes, frames: r.frames } };

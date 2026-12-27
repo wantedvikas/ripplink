@@ -75,7 +75,7 @@
 <div id="full" style="display:none;position:fixed;inset:0;background:#000;z-index:9;align-items:center;justify-content:center;cursor:zoom-out"><img id="fullimg" style="height:100vh;width:auto;max-width:100vw;object-fit:contain"><span style="position:fixed;top:12px;left:50%;transform:translateX(-50%);color:#777;font-size:12px">Click or Esc to close</span></div>
 
 <script type="module">
-import { embed, MAX_BYTES } from './core.js?v=5';
+import { embed, MAX_BYTES } from './core.js?v=7';
 const $ = id => document.getElementById(id), cv = $('cv'), cx = cv.getContext('2d', { willReadFrequently: true });
 const W = 1080;
 let src = null, out = null, H = 0, view = 'out';
@@ -139,7 +139,7 @@ $('go').onclick = () => {
   show('out');
   for (const b of ['hold', 'ripple', 'save', 'big']) $(b).disabled = false;
   $('status').textContent = `Hidden in ${Math.round(performance.now() - t0)} ms. Difference from the original: PSNR ${psnr.toFixed(1)} dB.\nChecking it reads back…`;
-  const wk = new Worker(new URL('./worker.js?v=5', import.meta.url), { type: 'module' });
+  const wk = new Worker(new URL('./worker.js?v=7', import.meta.url), { type: 'module' });
   wk.onmessage = ({ data }) => { wk.terminate();
     $('status').innerHTML = $('status').innerHTML.replace('Checking it reads back…', data.text === $('msg').value ? `<b>Reads back right</b> (${data.ms} ms). Now open the reader on your phone and point it at this photo.` : `Did not read back (${JSON.stringify(data.info)}). Try more strength.`); };
   wk.postMessage({ id: 1, buf: out.slice().buffer, W, H, opts: {} });

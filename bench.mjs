@@ -7,6 +7,7 @@ import * as C from './core.js';
 const PHOTO = process.env.PHOTO ?? 'samples/vikas.jpg', MSG = process.env.MSG ?? 'https://github.com/wantedvikas/ripplink?src=bench-61-bytes-ok';
 const [PW, PH] = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', PHOTO]).toString().trim().split(',').map(Number);
 const A = +(process.argv[2] ?? 3), P = +(process.argv[3] ?? 12), W = 1080, H = 2 * Math.round((W * PH) / PW / 2);
+const SC = +(process.env.SCALE || 1);   // SCALE=1.5 reads a 1.5x smaller copy of each shot, as the phone does up close
 const TMP = `${process.env.TMPDIR || '/tmp/'}bench-shot.jpg`;
 const ff = (args, input) => execFileSync('ffmpeg', ['-v', 'error', ...args], { input, maxBuffer: 1e9 });
 
@@ -19,7 +20,21 @@ const ff = (args, input) => execFileSync('ffmpeg', ['-v', 'error', ...args], { i
     const out = C.rsDecode(bad), ok = !!out && out.every((v, i) => v === code[i]);
     if ((k <= 16) !== ok) throw new Error(`RS self-check failed at ${k} errors`);
   }
-  console.log('RS self-check ok (16 wrong bytes fixed, 17 refused)');
+  for (const [e, f] of [[0, 32], [6, 20], [11, 10], [16, 0], [7, 19], [12, 9]]) {      // e wrong bytes + f marked ones: right when 2e + f <= 32
+    const bad = Uint8Array.from(code), idx = [...Array(C.RS_N).keys()].sort(() => Math.random() - 0.5), er = idx.slice(0, f);
+    for (const i of idx.slice(0, e + f)) bad[i] ^= 1 + Math.floor(Math.random() * 255);
+    const out = C.rsDecode(bad, er), ok = !!out && out.every((v, i) => v === code[i]);
+    if ((2 * e + f <= 32) !== ok) throw new Error(`RS erasure self-check failed at ${e} errors + ${f} erasures`);
+  }
+  console.log('RS self-check ok (16 wrong bytes fixed, 17 refused; with erasures up to 2e + f = 32)');
+}
+// shrink self-check: a flat image stays flat, pairs average at k 2, and at k 1.5 nothing is lost or counted twice
+{
+  const W = 9, H = 6, flat = new Float32Array(W * H).fill(7), ramp = Float32Array.from({ length: W * H }, (_, i) => i % W);
+  const [f] = C.shrink(flat, W, H, 1.5), [r2, w2] = C.shrink(ramp, W, H, 2), [r15] = C.shrink(ramp, W, H, 1.5);
+  const sum = a => a.reduce((p, v) => p + v, 0);
+  if (f.some(v => Math.abs(v - 7) > 1e-5) || r2.some((v, i) => Math.abs(v - (2 * (i % w2) + 0.5)) > 1e-5) || Math.abs(sum(r15) * 2.25 - sum(ramp)) > 1e-3) throw new Error('shrink self-check failed');
+  console.log('shrink self-check ok');
 }
 
 // 2. hide
@@ -71,9 +86,9 @@ if (process.argv[4] === 'tilt') {                         // phone turned sidewa
       const acc = {}, t = k % 2 ? -tilt : tilt, rot = 2 + k * 23; let got = 0;
       for (let f = 1; f <= 8 && !got; f++) {
         const { bytes, CW, CH } = shot(enc, { s: 0.8 + 0.003 * Math.sin(f + k), tilt: t + 0.3 * Math.sin(f * 1.3), rot: rot + 0.1 * Math.sin(f * 1.7), blur: 1, noise: 3 });
-        const g = C.luminance(bytes, CW, CH, 3), t0 = Date.now(), r = C.decode(g, CW, CH, { S: 512, tries: 2, acc }); ms += Date.now() - t0; n++;
+        const g = C.luminance(bytes, CW, CH, 3), t0 = Date.now(), r = C.decode(g, CW, CH, { scale: SC, S: 512, tries: 2, acc }); ms += Date.now() - t0; n++;
         if (r.text === MSG) got = f;
-        if (f === 1) full += C.decode(g, CW, CH).text === MSG;
+        if (f === 1) full += C.decode(g, CW, CH, { scale: SC }).text === MSG;
       }
       at.push(got || '-');
     }
@@ -90,9 +105,9 @@ if (process.argv[4] === 'multi') {                        // live-camera mode: w
       for (let k = 1; k <= 8 && !at; k++) {
         const { bytes, CW, CH } = shot(enc, { s: 0.8 + 0.002 * Math.sin(k + run), rot: 2 + 0.08 * Math.sin(k * 1.7 + run), blur: 1.3, noise, gain: 0.7, off: 20 });
         const g = C.luminance(bytes, CW, CH, 3);
-        if (C.decode(g, CW, CH, { S: 512, tries: 2 }).text === MSG) alone++;
+        if (C.decode(g, CW, CH, { scale: SC, S: 512, tries: 2 }).text === MSG) alone++;
         frames++;
-        if (C.decode(g, CW, CH, { S: 512, tries: 2, acc }).text === MSG) at = k;
+        if (C.decode(g, CW, CH, { scale: SC, S: 512, tries: 2, acc }).text === MSG) at = k;
       }
       reads.push(at || '-');
     }
@@ -114,10 +129,10 @@ const cases = [
 ];
 let pass = 0;
 for (const cs of cases) {
-  const { bytes, CW, CH } = shot(enc, cs), t0 = Date.now(), r = C.decode(C.luminance(bytes, CW, CH, 3), CW, CH);
+  const { bytes, CW, CH } = shot(enc, cs), t0 = Date.now(), r = C.decode(C.luminance(bytes, CW, CH, 3), CW, CH, { scale: SC });
   const ok = r.text === MSG; pass += ok;
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${cs.name.padEnd(16)} ${Date.now() - t0} ms  ${JSON.stringify(r.info)}`);
   if (cs.name === 'normal hold') ff(['-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${CW}x${CH}`, '-i', '-', 'shot.png'], Buffer.from(bytes));
 }
-const plain = shot(src, cases[1]), rp = C.decode(C.luminance(plain.bytes, plain.CW, plain.CH, 3), plain.CW, plain.CH);
+const plain = shot(src, cases[1]), rp = C.decode(C.luminance(plain.bytes, plain.CW, plain.CH, 3), plain.CW, plain.CH, { scale: SC });
 console.log(`${pass}/${cases.length} read right; photo without message reads: ${JSON.stringify(rp.text)} (must be null)`);
