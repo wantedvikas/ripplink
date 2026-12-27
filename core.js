@@ -522,30 +522,37 @@ function readGrid(g, W, H, L, o) {
   for (let b = -R2; b < R2; b += STEP) for (let a = -R2; a < R2; a += STEP) addPatch(a + HALF, b + HALF);
   const match = (a0, b0, du, dv) => { let s = 0, n = 0; for (let b = b0 - HALF; b < b0 + HALF; b++) for (let a = a0 - HALF; a < a0 + HALF; a++) { const c = read(M, a + du, b + dv), k = md(b) * TILE + md(a); if (c === c && tn[k]) { s += c * Math.sign(T[k]); n++; } } return n > 2 * HALF * HALF ? s / n : NaN; };
   const pts = [[0, 0, ...apply(M, 0, 0), 1]], good = new Set(['0,0']), ref = match(0, 0, 0, 0);
+  // Wavy paper: one map can't fit the whole print, so every patch keeps where it was really found (seen, camera px).
+  // A new patch starts its search from its found neighbours' offset to the map, and in step 3 each patch is read at its own offset.
+  const seen = new Map([['0,0', apply(M, 0, 0)]]);
+  const offset = (Mi, i, j) => { const [x, y] = seen.get(`${i},${j}`), w = Mi[6] * x + Mi[7] * y + Mi[8]; return [(Mi[0] * x + Mi[1] * y + Mi[2]) / w - i * STEP, (Mi[3] * x + Mi[4] * y + Mi[5]) / w - j * STEP]; };
   for (let ring = 1; ring < 40; ring++) {
-    const found = [];
+    const found = [], Mi = inv3(M);
     for (let j = -ring; j <= ring; j++) for (let i = -ring; i <= ring; i++) {
       if (Math.max(Math.abs(i), Math.abs(j)) !== ring) continue;
       const a0 = i * STEP, b0 = j * STEP;
+      let pu = 0, pv = 0, pn = 0;                             // the found neighbours' offset to the map is the best guess for this patch
+      for (let q = j - 1; q <= j + 1; q++) for (let p = i - 1; p <= i + 1; p++) if (good.has(`${p},${q}`)) { const [ou, ov] = offset(Mi, p, q); pu += ou; pv += ov; pn++; }
+      if (pn) { pu /= pn; pv /= pn; }
       let best = -1, du = 0, dv = 0;
       const R = ring > 2 ? 1 : 2;                             // after two rings the fitted map predicts well, so search less
-      for (let p = -R; p <= R; p++) for (let q = -R; q <= R; q++) { const s = match(a0, b0, p / 8, q / 8); if (s > best) { best = s; du = p / 8; dv = q / 8; } }
+      for (let p = -R; p <= R; p++) for (let q = -R; q <= R; q++) { const s = match(a0, b0, pu + p / 8, pv + q / 8); if (s > best) { best = s; du = pu + p / 8; dv = pv + q / 8; } }
       if (!(best > 0.3 * ref)) continue;
       { const u0 = du, v0 = dv; for (let p = -1; p <= 1; p++) for (let q = -1; q <= 1; q++) { const s = match(a0, b0, u0 + p / 16, v0 + q / 16); if (s > best) { best = s; du = u0 + p / 16; dv = v0 + q / 16; } } }
       found.push([a0, b0, ...apply(M, a0 + du, b0 + dv), best / ref, i, j]);
     }
     if (!found.length) break;
-    for (const f of found) { pts.push(f.slice(0, 5)); good.add(`${f[5]},${f[6]}`); }
+    for (const f of found) { pts.push(f.slice(0, 5)); good.add(`${f[5]},${f[6]}`); seen.set(`${f[5]},${f[6]}`, [f[2], f[3]]); }
     M = fitMap(pts, ring >= 2 || !!L.q) ?? M;
     for (const f of found) addPatch(f[0], f[1]);
   }
   // 3. add up every cell near a patch that followed well
   const F = new Float32Array(CELLS), cnt = new Float32Array(CELLS);
-  let used = 0;
+  let used = 0; const Mi = inv3(M);
   for (const key of good) {
-    const [i, j] = key.split(',').map(Number);
+    const [i, j] = key.split(',').map(Number), [ou, ov] = offset(Mi, i, j);
     for (let b = j * STEP - HALF; b < j * STEP + HALF; b++) for (let a = i * STEP - HALF; a < i * STEP + HALF; a++) {
-      const c = read(M, a, b); if (c === c) { const k = md(b) * TILE + md(a); F[k] += c; cnt[k]++; used++; }
+      const c = read(M, a + ou, b + ov); if (c === c) { const k = md(b) * TILE + md(a); F[k] += c; cnt[k]++; used++; }
     }
   }
   for (let k = 0; k < CELLS; k++) F[k] = cnt[k] ? F[k] / cnt[k] : 0;
