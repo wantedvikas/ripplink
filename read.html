@@ -39,9 +39,9 @@
 </div>
 <script type="module">
 const $ = id => document.getElementById(id), v = $('v'), cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
-// Two readers take turns on camera frames. One reads the frame as it is, the other a 1.75x smaller copy:
-// that one finds the grid better up close and on paper, the first one far away and with the phone turned a lot.
-const pool = [1, 1.75].map(scale => ({ w: new Worker(new URL('./worker.js?v=8', import.meta.url), { type: 'module' }), busy: false, fresh: true, scale }));
+// Two readers take turns on camera frames, on copies 1.25x and 1.75x smaller: the grid search needs many cells in its
+// square, so a smaller copy finds it sooner up close and on paper, while the 1.25x one still sees the cells from far away.
+const pool = [1.25, 1.75].map(scale => ({ w: new Worker(new URL('./worker.js?v=9', import.meta.url), { type: 'module' }), busy: false, fresh: true, scale }));
 let running = false, tries = 0, t0 = 0, tries0 = 0;
 // ?trials=10: measure. Reads again and again, logs the time of each read (15 s with no read counts as a miss), then shows a summary.
 const TRIALS = +new URLSearchParams(location.search).get('trials') || 0, LIMIT = 15, log = [];
@@ -148,11 +148,13 @@ $('file').onchange = async () => {
   if (!f) return;
   let bmp; try { bmp = await createImageBitmap(f); }
   catch { return void ($('status').textContent = /\.hei[cf]$/i.test(f.name) ? 'This browser can\'t open HEIC photos. Use a JPG or PNG, or Safari.' : `Couldn't open "${f.name}".`); }
-  for (const side of [1080, 1500, 760]) {                     // the photo may fill more or less of the picture: try a few sizes
+  // A photo made on the hide page (or sent on WhatsApp) has 12 px cells at 1080 px: a 2x smaller copy reads it in about 0.2 s.
+  // Otherwise the photo may fill more or less of the picture: try a few sizes.
+  for (const [side, opts] of [[1080, { S: 512, scale: 2 }], [1080, {}], [1500, {}], [760, {}]]) {
     const k = Math.min(1, side / Math.min(bmp.width, bmp.height)), W = Math.round(bmp.width * k), H = Math.round(bmp.height * k);
     cv.width = W; cv.height = H; cx.drawImage(bmp, 0, 0, W, H);
     $('status').textContent = `reading the photo at ${W} x ${H}…`;
-    const r = await ask(pool[0], cx.getImageData(0, 0, W, H).data.buffer, W, H, {});
+    const r = await ask(pool[0], cx.getImageData(0, 0, W, H).data.buffer, W, H, opts);
     if (r.text) return found(r, `photo ${W} x ${H}`);
     say(r);
   }

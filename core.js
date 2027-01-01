@@ -240,7 +240,7 @@ function fft2(re, im, S) {
 // Per size band: keep only detail near the ripple's frequency, square it, even out busy and flat areas,
 // then the FFT of that shows the cell grid as peaks.
 // No memory across frames: a hand-held phone moves the grid between frames, and averaged spectra smeared the peaks.
-export function lattice(g, W, H, S, dbg) {
+export function lattice(g, W, H, S, dbg, quick) {
   const x0 = (W - S) >> 1, y0 = (H - S) >> 1, N = S * S;
   const han = Float64Array.from({ length: S }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / S));
   const Cr = new Float64Array(N), Ci = new Float64Array(N);
@@ -304,10 +304,11 @@ export function lattice(g, W, H, S, dbg) {
     let E2 = [(-2 * f1[1]) / det, (2 * f1[0]) / det];
     if (E1[0] * E2[1] - E1[1] * E2[0] < 0) E2 = [-E2[0], -E2[1]];
     out.push({ E1, E2, pk: [best.p.pk, best.q.pk], s: best.s, band });
+    if (quick && Math.min(best.p.pk, best.q.pk) >= STRONG) { out.quick = true; break; }   // a clear grid: skip the other size bands (decode looks again if it doesn't read)
     if (dbg) (dbg.bands ??= []).push({ p0: +p0.toFixed(1), top: top.slice(0, 4).map(c => [c.kx, c.ky, +c.pk.toFixed(1)]), pick: [best.p.kx, best.p.ky, best.q.kx, best.q.ky] });
   }
   if (dbg?.forceTilt || !weak.some(w => w.pk >= 6)) for (const w of weak) { const t = tiltLattice(w.R0, S, w.p0, w.band); if (t) tilted.push(t); }
-  return [...out.sort((p, q) => q.s - p.s), ...tilted.sort((p, q) => q.s - p.s)];
+  const all = [...out.sort((p, q) => q.s - p.s), ...tilted.sort((p, q) => q.s - p.s)]; all.quick = out.quick; return all;
 }
 
 // Tilted phone: the cell size changes across the frame, which smears the big FFT's peaks. So cut the square into
@@ -471,7 +472,7 @@ function fitMap(pts, persp) {
 }
 
 // g: luminance Float32Array W x H (a camera frame or photo). Returns { text, info }.
-const QMIN = 3.5;                                            // live: a grid weaker than this is skipped, so the next frame comes sooner (print peaks are often 4-5)
+const QMIN = 3.5, STRONG = 8;   // STRONG: peaks this clear (a photo on a screen; paper gives 4-7) take the quick path                                            // live: a grid weaker than this is skipped, so the next frame comes sooner (print peaks are often 4-5)
 export function decode(g, W, H, o = {}) {
   if (o.scale > 1) {                                         // read a shrunk copy: the same square then holds more cells, which finds the grid better up close (print)
     const [s, w, h] = shrink(g, W, H, o.scale), r = decode(s, w, h, { ...o, scale: 1 });
@@ -481,7 +482,9 @@ export function decode(g, W, H, o = {}) {
   const big = Math.min(W, H) >= 1024 ? 1024 : Math.min(W, H) >= 512 ? 512 : 256;
   let last = { text: null, info: { stage: 'no ripple found' } }; const Fs = [];
   for (const S of o.S ? [o.S] : [big, 512, 256].filter((v, i, a) => v <= big && a.indexOf(v) === i)) {   // a smaller square copes better with a tilted phone
-    const Ls = lattice(g, W, H, S), cand = [...Ls.filter(L => !L.q).slice(0, o.tries ?? 2), ...Ls.filter(L => L.q).slice(0, 1)];
+    let Ls = lattice(g, W, H, S, null, true);
+    if (Ls.quick) { const L = Ls[0]; last = readGrid(g, W, H, L, o); if (last.text) return last; Ls = lattice(g, W, H, S); }   // the clear grid didn't read: full search
+    const cand = [...Ls.filter(L => !L.q).slice(0, o.tries ?? 2), ...Ls.filter(L => L.q).slice(0, 1)];
     let tried = false;
     for (const L of cand) {
       if (o.acc && Math.min(...L.pk) < QMIN) { if (!tried) last = { text: null, info: { cell: +Math.hypot(...L.E1).toFixed(2), peak: L.pk.map(v => +v.toFixed(1)) } }; continue; }   // live: no clear grid yet, take the next frame sooner
@@ -498,7 +501,9 @@ export function decode(g, W, H, o = {}) {
 
 const NUDGE = [0.99, 1.01], QNUDGE = [-3e-5, 3e-5], ROUNDS = 2;   // grid nudges in readGrid step 1 (wider or finer sets read no more print frames)
 function readGrid(g, W, H, L, o) {
-  const { E1, E2 } = L, read = cellReader(g, W, H), cx = W / 2, cy = H / 2, STEP = 8, HALF = 4;
+  // A clear grid (a photo on a screen) is searched with 9 samples a cell instead of 25 and may read from the centre
+  // tiles alone; a weak one (paper) keeps the careful search, which reads more print frames.
+  const { E1, E2 } = L, read = cellReader(g, W, H), clear = Math.min(...L.pk) >= STRONG, fast = clear ? cellReader(g, W, H, 3) : read, cx = W / 2, cy = H / 2, STEP = 8, HALF = 4;
   const patch = (M, a0, b0, r, du, dv) => { let s = 0, n = 0; for (let b = b0 - r; b <= b0 + r; b++) for (let a = a0 - r; a <= a0 + r; a++) { const c = read(M, a + du, b + dv); if (c === c) { s += Math.abs(c); n++; } } return n > (2 * r + 1) ** 2 / 2 ? s / n : NaN; };
   // 1. where the cells start: the offset at which all tiles near the centre agree with each other (photo detail never does)
   let M = [E1[0], E2[0], cx, E1[1], E2[1], cy, 0, 0, 1], bu = 0, bv = 0, bs = -1;
@@ -509,7 +514,7 @@ function readGrid(g, W, H, L, o) {
   }
   const R2 = 24, agree = (u, v, Mx = M) => {
     const F = new Float32Array(CELLS), cnt = new Float32Array(CELLS); let e = 0;
-    for (let b = -R2; b <= R2; b++) for (let a = -R2; a <= R2; a++) { const c = read(Mx, a + u, b + v); if (c === c) { const k = md(b) * TILE + md(a); F[k] += c; cnt[k]++; e += c * c; } }
+    for (let b = -R2; b <= R2; b++) for (let a = -R2; a <= R2; a++) { const c = fast(Mx, a + u, b + v); if (c === c) { const k = md(b) * TILE + md(a); F[k] += c; cnt[k]++; e += c * c; } }
     let coh = 0; for (let k = 0; k < CELLS; k++) if (cnt[k]) coh += (F[k] * F[k]) / cnt[k];
     return e ? coh / e : 0;
   };
@@ -536,7 +541,7 @@ function readGrid(g, W, H, L, o) {
   const T = new Float32Array(CELLS), tn = new Float32Array(CELLS);
   const addPatch = (a0, b0) => { for (let b = b0 - HALF; b < b0 + HALF; b++) for (let a = a0 - HALF; a < a0 + HALF; a++) { const c = read(M, a, b); if (c === c) { const k = md(b) * TILE + md(a); T[k] += c; tn[k]++; } } };
   for (let b = -R2; b < R2; b += STEP) for (let a = -R2; a < R2; a += STEP) addPatch(a + HALF, b + HALF);
-  const match = (a0, b0, du, dv) => { let s = 0, n = 0; for (let b = b0 - HALF; b < b0 + HALF; b++) for (let a = a0 - HALF; a < a0 + HALF; a++) { const c = read(M, a + du, b + dv), k = md(b) * TILE + md(a); if (c === c && tn[k]) { s += c * Math.sign(T[k]); n++; } } return n > 2 * HALF * HALF ? s / n : NaN; };
+  const match = (a0, b0, du, dv) => { let s = 0, n = 0; for (let b = b0 - HALF; b < b0 + HALF; b++) for (let a = a0 - HALF; a < a0 + HALF; a++) { const c = fast(M, a + du, b + dv), k = md(b) * TILE + md(a); if (c === c && tn[k]) { s += c * Math.sign(T[k]); n++; } } return n > 2 * HALF * HALF ? s / n : NaN; };
   const pts = [[0, 0, ...apply(M, 0, 0), 1]], good = new Set(['0,0']), ref = match(0, 0, 0, 0);
   // Wavy paper: one map can't fit the whole print, so every patch keeps where it was really found (seen, camera px).
   // A new patch starts its search from its found neighbours' offset to the map, and in step 3 each patch is read at its own offset.
@@ -561,8 +566,11 @@ function readGrid(g, W, H, L, o) {
     for (const f of found) { pts.push(f.slice(0, 5)); good.add(`${f[5]},${f[6]}`); seen.set(`${f[5]},${f[6]}`, [f[2], f[3]]); }
     M = fitMap(pts, ring >= 2 || !!L.q) ?? M;
     for (const f of found) addPatch(f[0], f[1]);
+    if (clear && ring === 5) { const r = finish(); if (r.text) return r; }   // about 10 tile copies: enough for a clear photo
   }
+  return finish();
   // 3. add up every cell near a patch that followed well
+  function finish() {
   const F = new Float32Array(CELLS), cnt = new Float32Array(CELLS);
   let used = 0; const Mi = inv3(M);
   for (const key of good) {
@@ -575,4 +583,5 @@ function readGrid(g, W, H, L, o) {
   const res = readTile(F);
   if (o.dbg) Object.assign(o.dbg, { F, M, patches: good.size, pts });
   return { text: res.text, F, info: { cell: +Math.hypot(...E1).toFixed(2), angle: +((Math.atan2(E1[1], E1[0]) * 180) / Math.PI).toFixed(1), peak: L.pk.map(v => +v.toFixed(1)), patches: good.size, cells: used, sync: +res.sync.toFixed(2), fixedBytes: res.fixedBytes, frames: res.frames ?? 1 } };
+  }
 }
